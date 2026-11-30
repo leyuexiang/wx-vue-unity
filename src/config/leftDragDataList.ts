@@ -1,4 +1,4 @@
-import { DRAG_MODEL_ENUM, MODEL_ENUM } from '@/enums/index'
+import { DRAG_MODEL_ENUM } from '@/enums/index'
 import { BUILTIN_SCENE_RESOURCE_KEY } from '@/integrations/scene/editorBuiltinResourceRegistry'
 import Control from '@/packages/components/Control'
 import Chart from '@/packages/components/Chart'
@@ -173,8 +173,8 @@ export const geometryDataList = [
 /**
  * 系统资源面板的内置拖拽项。
  *
- * 管道和标注功能暂不对用户开放，因此不在此列表注册；相关运行时能力和既有场景数据仍保留，
- * 以确保历史场景可以正常加载，而不会在资源面板中产生新的管道或标注对象。
+ * 这里只注册可新增的资源。暂未开放的管道、标注与停用的城市模型由原有场景加载逻辑处理，
+ * 已保存的城市模型继续通过内置资源键解析。
  */
 export const systemDataList = [
   {
@@ -233,22 +233,6 @@ export const systemDataList = [
     name: '基础几何体',
     key: 'base',
     children: geometryDataList,
-  },
-  {
-    name: '城市',
-    key: 'city',
-    children: [
-      {
-        id: generateUUID(),
-        name: '城市',
-        modelType: DRAG_MODEL_ENUM.Model,
-        /** 内置城市模型没有后端文件编号；保存时仅记录该稳定键，运行时再从注册表取得静态地址。 */
-        builtinResourceKey: BUILTIN_SCENE_RESOURCE_KEY.CITY_MODEL,
-        icon: new URL(`../assets/images/city.png`, import.meta.url).href,
-        filePath: 'model/city.glb',
-        fileType: MODEL_ENUM.GLB,
-      },
-    ],
   },
   {
     name: '3D地图',
