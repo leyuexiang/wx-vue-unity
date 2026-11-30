@@ -27,6 +27,12 @@ const origin = publicOrigin ? new URL(publicOrigin).origin : `https://localhost:
 if (publicOrigin && (origin !== publicOrigin || !origin.startsWith('https://'))) {
   throw new Error('UNITY_WEB_DEV_PUBLIC_ORIGIN 必须是 HTTPS 根来源')
 }
+// 共享站点可将资源和会话留在应用的网关路径中，避免接管站点根路径上的旧播放器路由。
+const publicPathPrefix = process.env.UNITY_WEB_DEV_PUBLIC_PATH_PREFIX || ''
+if (publicPathPrefix && (!publicOrigin || !/^(?:\/[a-zA-Z0-9_-]+)+$/.test(publicPathPrefix))) {
+  throw new Error('UNITY_WEB_DEV_PUBLIC_PATH_PREFIX 需要 HTTPS 来源和不带末尾斜线的绝对路径前缀')
+}
+const publicRuntimeUrl = `${origin}${publicPathPrefix}`
 const sessions = new Map<string, { token: string; clientId: string; tenantId?: string; expiresAt: number; deploymentId: string }>()
 let nextSessionPrune = 0
 
@@ -169,9 +175,9 @@ async function bootstrap(req: IncomingMessage, res: ServerResponse): Promise<voi
   reply(res, 200, {
     build: { ...build, threadsRequired: true },
     art: { projectId: process.env.UNITY_WEB_DEV_PROJECT_ID || '1', descriptorBase64: descriptor.toString('base64'),
-      descriptorSha256, releaseBaseUrl: `${origin}/art/${deploymentId}/`, allowedOrigins: [origin] },
+      descriptorSha256, releaseBaseUrl: `${publicRuntimeUrl}/art/${deploymentId}/`, allowedOrigins: [origin] },
     business: { projectName: process.env.UNITY_WEB_DEV_PROJECT_NAME || '9tyf',
-      apiBaseUrl: `${origin}/session/${session}`, userId, allowedApiOrigins: [origin] },
+      apiBaseUrl: `${publicRuntimeUrl}/session/${session}`, userId, allowedApiOrigins: [origin] },
   })
 }
 

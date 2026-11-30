@@ -296,7 +296,15 @@ Launcher 没开、席位已满，或它指向的 exe 路径不对时，页面会
 | 只改了模型资源 | 重打 Web 资源包 | 重打 Windows 资源包 |
 | 编辑器里只按 Play | 网页不变 | 调试模式 Launcher 配好后，网页能看到 |
 
-## 6. 云渲染流畅度与诊断
+## 6. 148 共享测试站点的前端发布构建
+
+在项目根目录运行 `pnpm run build:test148`，网页产物默认输出到 `D:/UnityProject/jtyf-dts-webgpu/artifacts/Builds/latest/frontend-production/candidate/dts`。也可用 `--output-root` 指定同一 D 盘构建根目录内的隔离验收目录。
+
+公开部署参数统一维护在 `config/test148.frontend.json`。该入口显式使用 `/dts-api` 访问业务服务、9449 读取当前模型资源、9444 下载签名文件，以及 `./unity-runtime/bootstrap` 启动现有播放器。配置不包含账号、密码或令牌。后续模板等功能发布应复用此入口，避免临时环境变量遗漏后将模型读取退回 9447 的旧接口。
+
+构建不会自动上传、切换站点或重新打包 Unity。发布时保留当前页面旧散列资源，核对现场配置后再原子切换静态目录，保留上一版本用于回退。`build-environment.json` 记录本次采用的公开参数。
+
+## 7. 云渲染流畅度与诊断
 
 云端 `RenderStreamingCtrl` 上的 `CloudStreamingProfile` 会在信令启动前选择编码器。检测到硬件 H.264 时使用 1920×1080、60 FPS、2～12 Mbps；没有硬件 H.264 时使用 VP8、1280×720、30 FPS、2～5 Mbps，并输出降级警告。当前 Unity WebRTC 包中的 AV1/Internal 是软件编码，避免恢复成原来的 2560×1440 AV1 配置。
 

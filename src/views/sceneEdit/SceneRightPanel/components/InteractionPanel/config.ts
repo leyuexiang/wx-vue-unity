@@ -9,6 +9,7 @@ import {
 } from '@/enums/scenePanelEnum'
 import { ACTION_TYPE_ENUM } from '@/enums/scenePanelEnum'
 import type { FixedValueLocation } from './type'
+import { isInteractionDelayMs, MAX_INTERACTION_DELAY_MS } from '@/utils/renderScene/interactionDelayConfig'
 
 /** 状态与事件共用二维已有的四种触发语义，Unity 预览运行时也回传同一枚举值。 */
 export const eventTypeOptions = [
@@ -37,6 +38,14 @@ export const rules = {
 
 export const actionFieldRules = {
   actionType: [{ required: true, message: '请选择动作类型', trigger: 'change' }],
+  // 表单与运行时使用同一范围，防止导入的异常时长绕过校验。
+  delayMs: [{
+    validator: (_rule: unknown, value: unknown, done: (error?: Error) => void) =>
+      done(isInteractionDelayMs(value) ? undefined : new Error(
+        '请输入 1 至 ' + MAX_INTERACTION_DELAY_MS + ' 毫秒的整数',
+      )),
+    trigger: 'change',
+  }],
   actionTargetUuid: [{ required: true, message: '请选择动作目标', trigger: 'change' }],
   actionTargetWidgetIds: [{ required: true, message: '请选择部件', trigger: 'change' }],
   // 传参目标必须明确到某个动态请求的已配置参数。
@@ -51,6 +60,10 @@ export const actionFieldRules = {
 
 /** 三维状态和事件沿用二维的动作表单与动作类型，由各自 Runtime 按能力执行。 */
 export const actionTypeOptions = [
+  {
+    label: '等待',
+    value: ACTION_TYPE_ENUM.Delay,
+  },
   {
     label: '高亮模型',
     value: ACTION_TYPE_ENUM.HighlightModel,

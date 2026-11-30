@@ -234,7 +234,11 @@
                       :rules="actionFieldRules.actionType"
                       label-width="90px"
                     >
-                      <ScenePropertySelect placeholder="请选择动作类型" v-model="action.actionType">
+                      <ScenePropertySelect
+                        placeholder="请选择动作类型"
+                        v-model="action.actionType"
+                        @change="initializeDelayAction(action)"
+                      >
                         <el-option
                           v-for="item in actionTypeOptions"
                           :key="item.value"
@@ -242,6 +246,24 @@
                           :value="item.value"
                         />
                       </ScenePropertySelect>
+                    </el-form-item>
+                    <!-- 等待独立于相机过渡，只有当前动作链会暂停。 -->
+                    <el-form-item
+                      v-if="action.actionType === ACTION_TYPE_ENUM.Delay"
+                      label="等待时长"
+                      :prop="getActionProp(groupIndex, blockIndex, actionIndex, 'delayMs')"
+                      :rules="actionFieldRules.delayMs"
+                      label-width="90px"
+                    >
+                      <ScenePropertyNumberInput
+                        :model-value="action.delayMs"
+                        @update:model-value="action.delayMs = $event ?? undefined"
+                        :min="1"
+                        :max="MAX_INTERACTION_DELAY_MS"
+                        :precision="0"
+                      >
+                        <template #suffix>毫秒</template>
+                      </ScenePropertyNumberInput>
                     </el-form-item>
                     <template v-if="action.actionType === ACTION_TYPE_ENUM.HighlightModel">
                       <el-form-item
@@ -934,6 +956,8 @@ import { useAddEditEventDrawer } from './useAddEditEventDrawer'
 import type { ActionItem } from '@/types/threeScene'
 import type { CommandBus } from '@/scene-platform'
 import ScenePropertyColorPicker from '../../PropertyControls/ScenePropertyColorPicker/index.vue'
+import { MAX_INTERACTION_DELAY_MS } from '@/utils/renderScene/interactionDelayConfig'
+import ScenePropertyNumberInput from '../../PropertyControls/ScenePropertyNumberInput/index.vue'
 import ScenePropertySlider from '../../PropertyControls/ScenePropertySlider/index.vue'
 import ScenePropertySwitch from '../../PropertyControls/ScenePropertySwitch/index.vue'
 import WidgetTargetTreeSelect from './WidgetTargetTreeSelect.vue'
@@ -957,6 +981,11 @@ interface Props {
   targetKind?: 'auto' | 'widget' | 'sceneObject'
   /** 三维事件与状态配置走当前编辑会话的命令历史。 */
   commandBus?: Pick<CommandBus, 'execute'> | null
+}
+
+// 首次选择等待填入初始值，重新选择动作时保留已输入的时长。
+const initializeDelayAction = (action: ActionItem) => {
+  if (action.actionType === ACTION_TYPE_ENUM.Delay) action.delayMs ??= 1000
 }
 
 const props = withDefaults(defineProps<Props>(), {

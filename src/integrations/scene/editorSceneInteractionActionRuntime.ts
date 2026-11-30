@@ -1,3 +1,5 @@
+import { ACTION_TYPE_ENUM } from '@/enums/scenePanelEnum'
+import type { SceneStore } from '@/scene-platform'
 import type { SceneRuntime } from '@/scene-platform/runtime/sceneRuntime'
 import type { ActionItem } from '@/types/threeScene'
 import {
@@ -22,6 +24,8 @@ export interface EditorSceneInteractionActionRuntimePort {
 
 export interface EditorSceneInteractionActionRuntimeOptions {
   getRuntime?: () => SceneRuntime | null
+  /** 计时动作按领域实例编号监听场景与配置变化。 */
+  getSceneStore?: () => SceneStore | null
   getSceneApi?: () => InteractionActionExecutionContext['sceneApi']
   isActive?: () => boolean
 }
@@ -34,6 +38,7 @@ export const createEditorSceneInteractionActionRuntimePort = (
   options: EditorSceneInteractionActionRuntimeOptions = {},
 ): EditorSceneInteractionActionRuntimePort => {
   let disposed = false
+  let delayController: AbortController | undefined
   const hasRuntimeGetter = options.getRuntime !== undefined
   const isPortActive = () => !disposed && (options.isActive?.() ?? true)
 
@@ -41,6 +46,7 @@ export const createEditorSceneInteractionActionRuntimePort = (
     isActive: isPortActive,
     dispose: () => {
       disposed = true
+      delayController?.abort()
     },
     executeActionList: (actions, context) => {
       const runtime = options.getRuntime?.() ?? context?.sceneRuntime ?? null
@@ -54,8 +60,15 @@ export const createEditorSceneInteractionActionRuntimePort = (
           (!options.getRuntime || options.getRuntime() === runtime),
       )
 
+      // 仅在该端口接收计时任务时创建取消信号，普通动作保持原有同步路径。
+      const hasDelay = actions?.some((action) => action.actionType === ACTION_TYPE_ENUM.Delay)
+      if (hasDelay && !delayController) delayController = new AbortController()
       return executeInteractionActionList(actions ?? [], {
         ...context,
+        ...(hasDelay && delayController ? {
+          sceneStore: options.getSceneStore?.() ?? context?.sceneStore,
+          delaySignals: [...(context?.delaySignals ?? []), delayController.signal],
+        } : {}),
         sceneApi,
         sceneRuntime: runtime,
         isActive,

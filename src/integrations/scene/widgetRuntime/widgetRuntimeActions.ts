@@ -22,6 +22,7 @@ export const setWidgetVisibilityByIds = (
   widgetIds: string[],
   visible: boolean,
   activated = false,
+  isInteractionActive?: () => boolean,
 ): ActionCompletion => {
   const widgetStore = useSceneWidgetStore()
   const uniqueIds = Array.from(new Set(widgetIds.filter(Boolean)))
@@ -36,11 +37,12 @@ export const setWidgetVisibilityByIds = (
     : []
   const port = getWidgetRuntimePort()
   const activateWidgets = port.activateWidgets
-  const isActive = createInteractionLifecycleGuard()
+  // 延时动作还需确认触发源未删除或解绑，再向已异步激活的目标写入。
+  const isActive = createInteractionLifecycleGuard(isInteractionActive)
   if (missingIds.length && activateWidgets && !activated) {
     return activateWidgets(missingIds)
       .then(() => {
-        if (isActive()) return setWidgetVisibilityByIds(uniqueIds, true, true)
+        if (isActive()) return setWidgetVisibilityByIds(uniqueIds, true, true, isInteractionActive)
       })
       .catch((error) => {
         appLogger.error('WidgetRuntimeActions', '按需创建二维目标失败', error)
@@ -72,10 +74,12 @@ export const setWidgetGroupVisibilityByIds = (
   groupIds: string[],
   visible: boolean,
   activated = false,
+  isInteractionActive?: () => boolean,
 ): ActionCompletion => {
   const widgetStore = useSceneWidgetStore()
   const runtimePort = getWidgetRuntimePort()
-  const isActive = createInteractionLifecycleGuard()
+  // 延时动作还需确认触发源未删除或解绑，再向已异步激活的目标写入。
+  const isActive = createInteractionLifecycleGuard(isInteractionActive)
   const setVisible = runtimePort.isPreview()
     ? widgetStore.setGroupVisibleTransient
     : widgetStore.setGroupVisible
@@ -90,7 +94,7 @@ export const setWidgetGroupVisibilityByIds = (
     return runtimePort
       .activateWidgetGroups(uniqueGroupIds)
       .then(() => {
-        if (isActive()) return setWidgetGroupVisibilityByIds(uniqueGroupIds, true, true)
+        if (isActive()) return setWidgetGroupVisibilityByIds(uniqueGroupIds, true, true, isInteractionActive)
       })
       .catch((error) => {
         appLogger.error('WidgetRuntimeActions', '按需创建分组目标失败', error)
@@ -112,6 +116,7 @@ export const setWidgetPropertiesByIds = (
   widgetIds: string[],
   propertyValues: Array<Pick<WidgetParameterMapping, 'targetProperty'> & { value: unknown }>,
   activated = false,
+  isInteractionActive?: () => boolean,
 ): ActionCompletion => {
   const widgetStore = useSceneWidgetStore()
   const uniqueIds = Array.from(new Set(widgetIds.filter(Boolean)))
@@ -123,12 +128,13 @@ export const setWidgetPropertiesByIds = (
   const missingIds = uniqueIds.filter((widgetId) => !widgetStore.getWidgetById(widgetId))
   const port = getWidgetRuntimePort()
   const activateWidgets = port.activateWidgets
-  const isActive = createInteractionLifecycleGuard()
+  // 延时动作还需确认触发源未删除或解绑，再向已异步激活的目标写入。
+  const isActive = createInteractionLifecycleGuard(isInteractionActive)
   // 最多激活一次，缺失目标不会递归重试；创建隐藏部件后仍保留其可见性。
   if (missingIds.length && activateWidgets && !activated) {
     return activateWidgets(missingIds)
       .then(() => {
-        if (isActive()) return setWidgetPropertiesByIds(uniqueIds, normalizedValues, true)
+        if (isActive()) return setWidgetPropertiesByIds(uniqueIds, normalizedValues, true, isInteractionActive)
       })
       .catch((error) => {
         appLogger.error('WidgetRuntimeActions', '按需创建多参数动作目标失败', error)

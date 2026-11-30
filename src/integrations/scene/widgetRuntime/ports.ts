@@ -103,13 +103,25 @@ let currentWidgetOverlayHostPort: WidgetOverlayHostPort = noopWidgetOverlayHostP
 const widgetPreviewState = ref(false)
 /** 每次进入或退出预览推进代次，旧异步动作即使遇到快速重新进入也必须失效。 */
 let widgetPreviewGeneration = 0
+let widgetInteractionController = new AbortController()
+
+/** 计时任务订阅会话结束，及时释放定时器和快照。 */
+export const getWidgetInteractionSignal = () => widgetInteractionController.signal
+
+const invalidateWidgetInteractionSession = () => {
+  const previous = widgetInteractionController
+  widgetInteractionController = new AbortController()
+  previous.abort()
+}
 
 /**
  * 注册当前编辑器或预览页的二维运行时端口。
  * 使用模块级引用是为了让 Pinia 仓库、DOM 层和面板层共享同一个运行时入口。
  */
 export const setWidgetRuntimePort = (port: WidgetRuntimePort) => {
+  if (currentWidgetRuntimePort === port) return
   currentWidgetRuntimePort = port
+  invalidateWidgetInteractionSession()
 }
 
 export const getWidgetRuntimePort = () => currentWidgetRuntimePort
@@ -121,7 +133,9 @@ export const getWidgetRuntimePort = () => currentWidgetRuntimePort
  * 这里提供独立响应式状态，保证进入预览后二维组件只响应交互，不再显示编辑框或拖拽。
  */
 export const setWidgetPreviewState = (isPreview: boolean) => {
-  if (widgetPreviewState.value !== isPreview) widgetPreviewGeneration += 1
+  if (widgetPreviewState.value === isPreview) return
+  widgetPreviewGeneration += 1
+  invalidateWidgetInteractionSession()
   widgetPreviewState.value = isPreview
 }
 
@@ -160,7 +174,7 @@ export const resetWidgetRuntimePorts = () => {
    * 不能只覆盖引用：已排队的动画帧仍可能闭包持有已卸载预览页的 renderScene 实例。
    */
   currentWidgetRuntimePort.dispose()
-  currentWidgetRuntimePort = noopWidgetRuntimePort
+  setWidgetRuntimePort(noopWidgetRuntimePort)
   currentWidgetCommandPort = noopWidgetCommandPort
   currentWidgetOverlayHostPort = noopWidgetOverlayHostPort
   setWidgetPreviewState(false)

@@ -47,6 +47,7 @@ export const createSceneApiWidgetRuntimePort = (
    */
   const actionRuntime = createEditorSceneInteractionActionRuntimePort({
     getSceneApi,
+    getSceneStore: () => getActiveSceneViewportHost()?.getStore() ?? null,
     // 三维编辑页中的二维部件事件也可操作 Unity 模型；旧页面未传 Runtime 时继续沿用原 sceneApi。
     ...(getSceneRuntime ? { getRuntime: getSceneRuntime } : {}),
   })

@@ -205,43 +205,45 @@ export class WidgetEventRuntimeService implements WidgetEventRuntimePort {
      * 单个条件块不满足时只跳过当前动作，后续条件块仍需继续判断。
      */
     const isActive = createInteractionLifecycleGuard(actionRuntime?.isActive)
-    // 沿用原有按序判断语义：前序动作完成后，再判断后续条件块。
+    const blocks = this.getConditionBlockList(conditionGroupList)
+    if (blocks.some((block) => block.actionList?.some((action) => action.actionType === ACTION_TYPE_ENUM.Delay))) {
+      if (!isActive()) return
+      // 含等待的规则按本次触发值一次性判断条件，匹配动作仍保持原有配置顺序。
+      const actions = blocks.filter((block) => this.checkWidgetConditionBlock(block, widgetId, widget))
+        .flatMap((block) => block.actionList ?? [])
+      return this.executeMatchedActions(actions, widgetId, widget, actionRuntime)
+    }
+    // 普通动作沿用按序判断语义：前序动作完成后，再判断后续条件块。
     return runInteractionSequence(
-      this.getConditionBlockList(conditionGroupList),
+      blocks,
       (conditionBlock) => {
         if (!this.checkWidgetConditionBlock(conditionBlock, widgetId, widget)) return
-        /**
-         * 显式传入的端口优先级最高：发布预览需要把动作作用到自己的只读渲染实例。
-         * 未传入时才使用编辑器默认端口，完整保持旧模块直接调用服务时的兼容行为。
-         */
-        const actionContext = this.shouldPassWidgetSourceContext(conditionBlock.actionList)
-          ? {
-              sourceWidget: widget,
-              // 所有传参来源携带稳定编号，动作执行时读取输入框等组件最新上报的值。
-              sourceWidgetId: widgetId,
-            }
-          : undefined
-        if (actionRuntime) {
-          if (actionContext) {
-            return actionRuntime.executeActionList(conditionBlock.actionList, actionContext)
-          } else {
-            return actionRuntime.executeActionList(conditionBlock.actionList)
-          }
-        } else if (actionContext) {
-          return this.adapter.executeActionList(conditionBlock.actionList, actionContext)
-        } else {
-          // 旧动作不需要上下文，保持历史调用签名，避免对外部适配器产生无意义变更。
-          return this.adapter.executeActionList(conditionBlock.actionList)
-        }
+        return this.executeMatchedActions(conditionBlock.actionList, widgetId, widget, actionRuntime)
       },
       isActive,
     )
+  }
+
+  private executeMatchedActions(
+    actions: ConditionBlokList['actionList'],
+    widgetId: string,
+    widget: BaseWidgetConfig,
+    actionRuntime?: EditorSceneInteractionActionRuntimePort,
+  ) {
+    // 发布预览使用自己的动作端口，旧调用继续复用编辑器适配器。
+    const runtime = actionRuntime ?? this.adapter
+    if (this.shouldPassWidgetSourceContext(actions)) {
+      return runtime.executeActionList(actions, { sourceWidget: widget, sourceWidgetId: widgetId })
+    }
+    return runtime.executeActionList(actions)
   }
 
   /** 参数化模型/部件动作需要携带触发源，旧动作继续走单参数调用保持兼容。 */
   private shouldPassWidgetSourceContext(actionList: ConditionBlokList['actionList']) {
     return actionList.some(
       (action) =>
+        // 等待即使没有传参也要持有触发部件编号，以便删除和解绑时取消。
+        action.actionType === ACTION_TYPE_ENUM.Delay ||
         action.actionType === ACTION_TYPE_ENUM.WidgetVisibilityWithValue ||
         action.actionType === ACTION_TYPE_ENUM.ModelVisibilityWithValue ||
         // 统一传参动作同样需要触发源的数据快照。

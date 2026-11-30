@@ -60,6 +60,8 @@ export enum ACTION_TYPE_ENUM {
   SwitchView = 'switchView',
   /** 由当前预览宿主切换第一人称。 */
   ToggleFirstPerson = 'toggleFirstPerson',
+  /** 暂停当前动作链，计时结束后从下一项继续。 */
+  Delay = 'delay',
   ModelVisibility = 'modelVisibility',
   /** 切换模型显隐并把触发源数据字段写入目标模型属性。 */
   // 统一传参入口；旧枚举仅用于读取历史配置。

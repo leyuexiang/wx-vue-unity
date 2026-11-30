@@ -1,3 +1,9 @@
+import { cloneDeep } from 'lodash-es'
+import {
+  createInteractionDelayScope,
+  waitInteractionDelay,
+  type InteractionDelayContext,
+} from './interactionDelayRuntime'
 import type * as THREE from '@/types/legacyObjectPort'
 import { ACTION_TYPE_ENUM, VIEW_TYPE_ENUM } from '@/enums/scenePanelEnum'
 import type { ActionItem } from '@/types/threeScene'
@@ -35,7 +41,7 @@ import {
  * 交互动作执行上下文。
  * 这里只暴露动作执行真正需要的最小依赖，避免执行器再反向感知完整模块实例。
  */
-export interface InteractionActionExecutionContext {
+export interface InteractionActionExecutionContext extends InteractionDelayContext {
   sceneApi: SceneRuntimeBridge['sceneApi']
   /** 三维领域动作只经当前 Runtime 执行，不回退到旧 Three 场景。 */
   sceneRuntime?: SceneRuntime | null
@@ -53,8 +59,14 @@ export interface InteractionActionExecutionContext {
   isActive?: () => boolean
 }
 
+type ActionParameterSnapshot = Array<{ targetProperty: string; value: unknown }>
+
 /** 统一编排二维部件动作与当前三维 Runtime 已接管的模型、相机动作。 */
-const executePreparedInteractionAction = (action: ActionItem, context: InteractionActionExecutionContext): ActionCompletion => {
+const executePreparedInteractionAction = (
+  action: ActionItem,
+  context: InteractionActionExecutionContext,
+  snapshot?: ActionParameterSnapshot,
+): ActionCompletion => {
   switch (action.actionType) {
     case ACTION_TYPE_ENUM.HighlightModel:
       return executeSceneObjectHighlight(action, context)
@@ -67,16 +79,15 @@ const executePreparedInteractionAction = (action: ActionItem, context: Interacti
       if (context.sceneRuntime?.capabilities.editing.firstPerson) window.dispatchEvent(new Event(SCENE_FIRST_PERSON_TOGGLE_EVENT))
       return
     case ACTION_TYPE_ENUM.PassParameters:
-      return executeRequestParameterAction(action, context)
     case ACTION_TYPE_ENUM.ModelVisibilityWithValue:
-      return executeRequestParameterAction(action, context)
+      return executeRequestParameterAction(action, context, snapshot)
     case ACTION_TYPE_ENUM.ModelVisibility:
       return executeSceneObjectVisibility(action, context)
-    case ACTION_TYPE_ENUM.SetWidgetProperty: return executeSetWidgetPropertyAction(action)
+    case ACTION_TYPE_ENUM.SetWidgetProperty: return executeSetWidgetPropertyAction(action, context.isActive)
     case ACTION_TYPE_ENUM.JumpLink: return executeJumpLink(action)
     case ACTION_TYPE_ENUM.SwitchScene: return executeSwitchScene(action)
-    case ACTION_TYPE_ENUM.WidgetVisibility: return executeWidgetVisibility(action)
-    case ACTION_TYPE_ENUM.WidgetVisibilityWithValue: return executeWidgetVisibilityWithValue(action, context)
+    case ACTION_TYPE_ENUM.WidgetVisibility: return executeWidgetVisibility(action, context.isActive)
+    case ACTION_TYPE_ENUM.WidgetVisibilityWithValue: return executeWidgetVisibilityWithValue(action, context, snapshot)
     default: throw new Error(`三维动作待 Unity 接入：${action.actionType}`)
   }
 }
@@ -85,32 +96,63 @@ export const executeInteractionActionList = (
   actionList: ActionItem[],
   context: InteractionActionExecutionContext,
 ) => {
+  const actions = actionList ?? []
   const isActive = createInteractionLifecycleGuard(context.isActive)
-  const executionContext = { ...context, isActive }
-  return runInteractionSequence(
-    actionList ?? [],
-    (action) => executeInteractionAction(action, executionContext),
-    isActive,
+  const firstDelay = actions.findIndex((action) => action.actionType === ACTION_TYPE_ENUM.Delay)
+  if (firstDelay === -1) {
+    const executionContext = { ...context, isActive }
+    return runInteractionSequence(actions, (action) => executeInteractionAction(action, executionContext), isActive)
+  }
+  if (!isActive()) return
+
+  // 只冻结计时链中会延后执行的参数。前面的即时动作继续沿用既有实时读取语义。
+  const capturedActions = cloneDeep(actions)
+  const deferred = capturedActions.slice(firstDelay + 1)
+  const snapshots = new Map<ActionItem, ActionParameterSnapshot>()
+  for (const action of deferred) {
+    switch (action.actionType) {
+      case ACTION_TYPE_ENUM.PassParameters:
+      case ACTION_TYPE_ENUM.ModelVisibilityWithValue:
+        snapshots.set(action, cloneDeep(readRequestParameterAssignments(action, context)))
+        break
+      case ACTION_TYPE_ENUM.WidgetVisibilityWithValue:
+        snapshots.set(action, cloneDeep(readLegacyWidgetAssignments(action, context)))
+        break
+    }
+  }
+
+  const scope = createInteractionDelayScope(deferred, context)
+  const isDelayActive = () => !scope.signal.aborted && isActive()
+  const executionContext = { ...context, isActive: isDelayActive }
+  const result = runInteractionSequence(
+    capturedActions,
+    (action) => action.actionType === ACTION_TYPE_ENUM.Delay
+      ? waitInteractionDelay(action.delayMs, scope)
+      : executeInteractionAction(action, executionContext, snapshots.get(action)),
+    isDelayActive,
   )
+  if (isActionPending(result)) return result.finally(scope.dispose)
+  scope.dispose()
 }
 
 /** 沿用来源二维动作语义，异步任务由统一生命周期守卫取消。 */
 const executeInteractionAction = (
   action: ActionItem,
   context: InteractionActionExecutionContext,
+  snapshot?: ActionParameterSnapshot,
 ): ActionCompletion => {
   // Unity 草稿对象由 SceneRuntime 直接按稳定编号操作，不经过旧 Three 目标预加载入口。
-  if (context.sceneRuntime) return executePreparedInteractionAction(action, context)
+  if (context.sceneRuntime) return executePreparedInteractionAction(action, context, snapshot)
   const preparation = prepareInteractionObjectTarget(action)
   if (isActionPending(preparation))
     return preparation.then(() => {
-      if (context.isActive?.() ?? true) return executePreparedInteractionAction(action, context)
+      if (context.isActive?.() ?? true) return executePreparedInteractionAction(action, context, snapshot)
     })
-  return executePreparedInteractionAction(action, context)
+  return executePreparedInteractionAction(action, context, snapshot)
 }
 
 /** 沿用来源二维动作语义，异步任务由统一生命周期守卫取消。 */
-const executeSetWidgetPropertyAction = (action: ActionItem) => {
+const executeSetWidgetPropertyAction = (action: ActionItem, isActive?: () => boolean) => {
   const targetIds = action.actionTargetWidgetIds || []
   if (!targetIds.length) {
     appLogger.warn('InteractionActionExecutors', '自定义组件赋值动作缺少目标部件 ID')
@@ -132,7 +174,7 @@ const executeSetWidgetPropertyAction = (action: ActionItem) => {
     return
   }
 
-  return setWidgetPropertiesByIds(targetIds, propertyValues)
+  return setWidgetPropertiesByIds(targetIds, propertyValues, false, isActive)
 }
 
 /** 模型显隐等待引擎确认；只有同步能力的旧 Runtime 才走兼容入口。 */
@@ -243,14 +285,12 @@ const requireSceneRuntimeAction = (
   return completion.then(assertApplied)
 }
 
-/** 沿用来源二维动作语义，异步任务由统一生命周期守卫取消。 */
-const executeRequestParameterAction = (
+/** 当动作含等待时在触发阶段求值，普通动作仍在执行时读取。 */
+const readRequestParameterAssignments = (
   action: ActionItem,
   context: InteractionActionExecutionContext,
-) => {
+): ActionParameterSnapshot => {
   const isWidget = action.parameterTargetKind === 'widget'
-  const targetId = isWidget ? action.actionTargetWidgetIds?.[0] : action.actionTargetUuid
-  if (!targetId) return
   const source = action.parameterSource
   // 指定来源后完全隔离触发上下文；来源被删除时保持缺失，不能悄悄取回当前组件的数据。
   const sourceWidget = source
@@ -283,10 +323,22 @@ const executeRequestParameterAction = (
     sourceWidget ? getWidgetRuntimeValuesById(source?.id || context.sourceWidgetId) : undefined,
   )
   const mappings = (isWidget ? action.widgetParameterMappings : action.modelParameterMappings) ?? []
-  const assignments = mappings.map((mapping) => ({
+  return mappings.map((mapping) => ({
     targetProperty: mapping.targetProperty,
     value: readSource(mapping),
   }))
+}
+
+/** 用本次参数更新二维映射和请求输入，等待期间不会重新读取来源数据。 */
+const executeRequestParameterAction = (
+  action: ActionItem,
+  context: InteractionActionExecutionContext,
+  snapshot?: ActionParameterSnapshot,
+) => {
+  const isWidget = action.parameterTargetKind === 'widget'
+  const targetId = isWidget ? action.actionTargetWidgetIds?.[0] : action.actionTargetUuid
+  if (!targetId) return
+  const assignments = snapshot ?? readRequestParameterAssignments(action, context)
   // 任一来源缺失时整条动作跳过，避免目标请求带上部分新参数和部分旧参数。
   if (!assignments.length || assignments.some(({ value }) => value === undefined)) return
   // 调度器按领域编号索引；不能把已保存的业务编号反向换成引擎临时编号。
@@ -299,13 +351,15 @@ const executeRequestParameterAction = (
     const properties = isWidget
       ? assignments.filter(({ targetProperty }) => !isRequestParameter(targetProperty))
       : []
-    const update = properties.length ? setWidgetPropertiesByIds([targetId], properties) : undefined
-    const refresh = () =>
-      passSceneRequestParameters({
+    const update = properties.length ? setWidgetPropertiesByIds([targetId], properties, false, context.isActive) : undefined
+    const refresh = () => {
+      if (!(context.isActive?.() ?? true)) return
+      return passSceneRequestParameters({
         targetKind: isWidget ? 'widget' : 'object',
         targetId: resolvedId,
         assignments,
       })
+    }
     return isActionPending(update) ? update.then(refresh) : refresh()
   }
   // 单独配置传参动作也能等待隐藏目标；首次显示与传参共用加载器的按编号去重入口。
@@ -351,7 +405,7 @@ const executeSwitchScene = (action: ActionItem) => {
 }
 
 /** 沿用来源二维动作语义，异步任务由统一生命周期守卫取消。 */
-const executeWidgetVisibility = (action: ActionItem) => {
+const executeWidgetVisibility = (action: ActionItem, isActive?: () => boolean) => {
   const { actionTargetWidgetIds, actionTargetWidgetGroupIds, widgetVisibility } = action
   if (!actionTargetWidgetIds?.length && !actionTargetWidgetGroupIds?.length) {
     appLogger.warn('InteractionActionExecutors', '部件可见性动作缺少目标部件 ID')
@@ -366,27 +420,21 @@ const executeWidgetVisibility = (action: ActionItem) => {
   const pending: Promise<void>[] = []
   // 同一显隐动作的组件和分组可并行准备；后续配置仍等待两类目标全部就绪。
   const widgets = actionTargetWidgetIds?.length
-    ? setWidgetVisibilityByIds(actionTargetWidgetIds, widgetVisibility)
+    ? setWidgetVisibilityByIds(actionTargetWidgetIds, widgetVisibility, false, isActive)
     : undefined
   const groups = actionTargetWidgetGroupIds?.length
-    ? setWidgetGroupVisibilityByIds(actionTargetWidgetGroupIds, widgetVisibility)
+    ? setWidgetGroupVisibilityByIds(actionTargetWidgetGroupIds, widgetVisibility, false, isActive)
     : undefined
   if (isActionPending(widgets)) pending.push(widgets)
   if (isActionPending(groups)) pending.push(groups)
   if (pending.length) return Promise.all(pending).then(() => undefined)
 }
 
-/** 沿用来源二维动作语义，异步任务由统一生命周期守卫取消。 */
-const executeWidgetVisibilityWithValue = (
+/** 历史部件传参动作的读值也参与等待快照。 */
+const readLegacyWidgetAssignments = (
   action: ActionItem,
   context: InteractionActionExecutionContext,
-) => {
-  const { actionTargetWidgetIds } = action
-  if (!actionTargetWidgetIds?.length) {
-    appLogger.warn('InteractionActionExecutors', '参数化部件动作缺少目标部件 ID')
-    return
-  }
-
+): ActionParameterSnapshot => {
   const sourceDataConfig =
     context.sourceWidget?.dataConfig ||
     context.sourceDataConfig ||
@@ -405,27 +453,35 @@ const executeWidgetVisibilityWithValue = (
           },
         ]
       : []
-  if (!mappings.length) {
+  return mappings.map((mapping) => ({
+    targetProperty: mapping.targetProperty?.trim(),
+    value: mapping.sourceField?.trim() ? readSource(mapping) : undefined,
+  }))
+}
+
+const executeWidgetVisibilityWithValue = (
+  action: ActionItem,
+  context: InteractionActionExecutionContext,
+  snapshot?: ActionParameterSnapshot,
+) => {
+  const { actionTargetWidgetIds } = action
+  if (!actionTargetWidgetIds?.length) {
+    appLogger.warn('InteractionActionExecutors', '参数化部件动作缺少目标部件 ID')
+    return
+  }
+
+  const propertyValues = snapshot ?? readLegacyWidgetAssignments(action, context)
+  if (!propertyValues.length) {
     appLogger.warn('InteractionActionExecutors', '参数化部件动作缺少参数映射')
     return
   }
 
-  const propertyValues = mappings.map((mapping) => ({
-    sourceField: mapping.sourceField?.trim(),
-    targetProperty: mapping.targetProperty?.trim(),
-    value: readSource(mapping),
-  }))
-  if (
-    propertyValues.some(
-      ({ sourceField, targetProperty, value }) =>
-        !sourceField || !targetProperty || value === undefined,
-    )
-  ) {
+  if (propertyValues.some(({ targetProperty, value }) => !targetProperty || value === undefined)) {
     appLogger.warn('InteractionActionExecutors', '参数化部件动作存在无效映射或缺失来源字段')
     return
   }
 
-  return setWidgetPropertiesByIds(actionTargetWidgetIds, propertyValues)
+  return setWidgetPropertiesByIds(actionTargetWidgetIds, propertyValues, false, context.isActive)
 }
 
 /** 沿用来源二维动作语义，异步任务由统一生命周期守卫取消。 */

@@ -959,6 +959,7 @@ export const createScenePreviewRuntimeLoader = (
     ) as renderScene | null
     const previewActionRuntime = createEditorSceneInteractionActionRuntimePort({
       getRuntime: () => nextRuntime,
+      getSceneStore: () => previewSceneStore,
       getSceneApi: () => legacyRenderSceneApi,
       isActive: () => !disposed,
     })

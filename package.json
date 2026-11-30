@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "vue-tsc -b && vite build",
+    "build:test148": "vue-tsc -b && node scripts/buildTest148.mjs",
     "preview": "vite preview",
     "type-check": "vue-tsc -b",
     "test": "vitest run",

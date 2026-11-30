@@ -1,3 +1,4 @@
+import { ACTION_TYPE_ENUM } from '@/enums/scenePanelEnum'
 import type { SceneObject, ViewportHost } from '@/scene-platform'
 import type { SceneObjectInteractionEvent } from '@/scene-platform/runtime/sceneRuntime'
 import type { ConditionBlokList, InteractionEvent } from '@/types/threeScene'
@@ -51,6 +52,9 @@ interface StatusEvaluationWave {
 const getConditionBlocks = (event: InteractionEvent): ConditionBlokList[] =>
   (event.conditionGroupList ?? []).flatMap((group) => group.conditionBlokList ?? [])
 
+const hasDelayAction = (block: ConditionBlokList) =>
+  block.actionList?.some((action) => action.actionType === ACTION_TYPE_ENUM.Delay)
+
 /**
  * 三维草稿对象的状态与点击事件运行服务。
  * 配置仍由 SceneObject 元数据持有；服务只保留本编辑会话的实时数据快照和规则边沿，不写入历史或保存数据。
@@ -64,6 +68,7 @@ export const createEditorSceneObjectBehaviorRuntime = (
   let previewActive = false
   let previewEntering = false
   let sceneGeneration = 0
+  let previewDelayController = new AbortController()
   const objectGenerationById = new Map<string, number>()
   const runtimeObjects = new Map<string, SceneObject>()
   /** 预览显隐只写引擎；离开预览时按进入前的实时状态恢复，不改领域对象或命令历史。 */
@@ -168,9 +173,12 @@ export const createEditorSceneObjectBehaviorRuntime = (
 
     const actionRuntime = createEditorSceneInteractionActionRuntimePort({
       getRuntime: () => options.getViewportHost()?.getRuntime() ?? null,
+      getSceneStore: () => store,
       isActive: () => isObjectActive(objectId, targetSceneGeneration, targetObjectGeneration),
     })
     const result = actionRuntime.executeActionList(actions, {
+      sourceObjectId: objectId,
+      delaySignals: [previewDelayController.signal],
       sourceDataConfig: object.metadata?.dataConfig as ComponentDataConfig | null | undefined,
       onSceneObjectVisibilityChanged: (targetObjectId, visible) => {
         if (!previewActive && !previewEntering) return
@@ -220,7 +228,17 @@ export const createEditorSceneObjectBehaviorRuntime = (
     )
     try {
       await runInteractionSequence(events, (event) => {
-        return runInteractionSequence(getConditionBlocks(event), (block) => {
+        const blocks = getConditionBlocks(event)
+        if (blocks.some(hasDelayAction)) {
+          // 含等待的事件一次性匹配各条件块，避免计时期间的数据改变同次触发结果。
+          const current = getCurrentRuntimeObject(objectId, source)
+          if (!current) return
+          const actions = blocks
+            .filter((block) => evaluateConditionBlock(block, { kind: 'sceneObject', sceneObject: current, store }))
+            .flatMap((block) => block.actionList ?? [])
+          return executeSupportedActions(objectId, current, actions, targetSceneGeneration, targetObjectGeneration)
+        }
+        return runInteractionSequence(blocks, (block) => {
           const current = getCurrentRuntimeObject(objectId, source)
           if (!current) return
           return evaluateBlock(objectId, current, block, targetSceneGeneration, targetObjectGeneration)
@@ -247,36 +265,44 @@ export const createEditorSceneObjectBehaviorRuntime = (
     const statusList = getEditorSceneObjectStatusList({ store, objectId: object.id, legacyEventList: [] })
     const previous = previousStatusMatches.get(object.id) ?? new Map<string, boolean>()
     const next = new Map<string, boolean>()
-    const triggeredBlocks: Array<{ block: ConditionBlokList; key: string }> = []
+    const triggeredRules: Array<Array<{ block: ConditionBlokList; key: string }>> = []
 
     statusList.filter((status) => status.isOpen).forEach((status) => {
+      const triggeredBlocks: Array<{ block: ConditionBlokList; key: string }> = []
       getConditionBlocks(status).forEach((block) => {
         const key = status.id + ':' + block.id
         const matched = Boolean(evaluateConditionBlock(block, { kind: 'sceneObject', sceneObject: current, store }))
         next.set(key, matched)
         if (matched && previous.get(key) !== true) triggeredBlocks.push({ block, key: JSON.stringify([object.id, status.id, block.id]) })
       })
+      if (triggeredBlocks.length) triggeredRules.push(triggeredBlocks)
     })
     previousStatusMatches.set(object.id, next)
 
     const isActive = createInteractionLifecycleGuard(
       () => previewActive && isObjectActive(object.id, targetSceneGeneration, targetObjectGeneration),
     )
-    await runInteractionSequence(
-      triggeredBlocks,
-      ({ block, key }) => {
-        if (wave.executedBlocks.has(key)) {
-          if (!wave.reportedCycle) {
-            wave.reportedCycle = true
-            appLogger.warn('EditorSceneObjectBehaviorRuntime', '检测到状态反馈循环，同一反馈链的规则块仅执行一次')
-          }
-          return
-        }
+    const claimBlock = (key: string) => {
+      if (!wave.executedBlocks.has(key)) {
         wave.executedBlocks.add(key)
-        return evaluateBlock(object.id, current, block, targetSceneGeneration, targetObjectGeneration)
-      },
-      isActive,
-    )
+        return true
+      }
+      if (!wave.reportedCycle) {
+        wave.reportedCycle = true
+        appLogger.warn('EditorSceneObjectBehaviorRuntime', '检测到状态反馈循环，同一反馈链的规则块仅执行一次')
+      }
+      return false
+    }
+    await runInteractionSequence(triggeredRules, (blocks) => {
+      if (blocks.some(({ block }) => hasDelayAction(block))) {
+        // 计时状态使用已提交的条件结果，后续动作参数在等待前统一读取。
+        const actions = blocks.filter(({ key }) => claimBlock(key)).flatMap(({ block }) => block.actionList ?? [])
+        return executeSupportedActions(object.id, current, actions, targetSceneGeneration, targetObjectGeneration)
+      }
+      return runInteractionSequence(blocks, ({ block, key }) => {
+        if (claimBlock(key)) return evaluateBlock(object.id, current, block, targetSceneGeneration, targetObjectGeneration)
+      }, isActive)
+    }, isActive)
   }
 
   const evaluateSceneObjectStatus = (object: SceneObject): Promise<void> => {
@@ -335,11 +361,15 @@ export const createEditorSceneObjectBehaviorRuntime = (
       const objects = store.getScene().objects
       // 不清除进入预览阶段已捕获的目标快照，避免首个提前到达的点击改变恢复基线。
       objects.forEach((object) => capturePreviewVisibility(object.id, object))
-      const targets = objects.filter((object) =>
-        getEditorSceneObjectStatusList({ store, objectId: object.id, legacyEventList: [] })
-          .some((status) => status.isOpen),
-      )
-      for (const object of targets) await evaluateSceneObjectStatus(object)
+      for (const object of objects) {
+        const statuses = getEditorSceneObjectStatusList({ store, objectId: object.id, legacyEventList: [] })
+          .filter((status) => status.isOpen)
+        if (!statuses.length) continue
+        const work = evaluateSceneObjectStatus(object)
+        // 有计时规则的对象独立续跑，进入预览及其余对象的首轮状态不等待计时。
+        const hasDelay = statuses.some((status) => getConditionBlocks(status).some(hasDelayAction))
+        if (!hasDelay) await work
+      }
     },
     applyPreviewOverridesToSceneObject: (object) => {
       if ((!previewActive && !previewEntering) || !previewVisibilityOverrides.has(object.id)) {
@@ -358,6 +388,8 @@ export const createEditorSceneObjectBehaviorRuntime = (
       previewEntering = false
       // 退出即开启新的状态代次；新预览不能排在旧确认后，也不能继承旧反馈链的执行集合。
       sceneGeneration += 1
+      previewDelayController.abort()
+      previewDelayController = new AbortController()
       pendingStatusByObject.clear()
       previousStatusMatches.clear()
       const visibility = [...previewVisibilitySnapshot]
@@ -384,6 +416,7 @@ export const createEditorSceneObjectBehaviorRuntime = (
       disposed = true
       previewActive = false
       previewEntering = false
+      previewDelayController.abort()
       stopRuntimeInteraction?.()
       stopStoreSubscription?.()
       runtimeObjects.clear()

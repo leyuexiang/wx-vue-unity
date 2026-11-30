@@ -101,6 +101,8 @@ export interface ActionItem {
   id: string
   // 动作类型
   actionType: ACTION_TYPE_ENUM
+  /** 等待动作的独立计时长度，单位为毫秒。 */
+  delayMs?: number
   /** 统一传参动作的目标类别，不参与目标显隐。 */
   parameterTargetKind?: 'model' | 'widget' | 'three-dimensional-component'
   /** 传参来源对象；省略时读取当前触发组件，指定后按稳定编号读取，缺失时不回退。 */

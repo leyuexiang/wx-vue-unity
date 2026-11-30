@@ -8,8 +8,11 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { setTimeout } from 'node:timers/promises'
 
-// 两种实际交付布局使用相同网关，从无关工作目录启动以捕获依赖当前盘符或工作目录的回归。
-for (const layout of ['public/unity-web', 'unity-web']) {
+// 分别覆盖本机默认根路径与共享站点的网关前缀，交付目录仍可独立移动。
+for (const { layout, publicPathPrefix } of [
+  { layout: 'public/unity-web', publicPathPrefix: '' },
+  { layout: 'unity-web', publicPathPrefix: '/dts/unity-runtime' },
+]) {
   it(`网关支持移动后的 ${layout} 布局`, { timeout: 15000 }, async (context) => {
     const temporaryRoot = fileURLToPath(new URL('../../.tmp/', import.meta.url))
     await mkdir(temporaryRoot, { recursive: true })
@@ -62,6 +65,7 @@ for (const layout of ['public/unity-web', 'unity-web']) {
     await new Promise<void>(resolve => reservation.close(() => resolve()))
     const env = { ...process.env, UNITY_WEB_DEV_PORT: String(port),
       UNITY_WEB_DEV_BACKEND: `http://127.0.0.1:${backendPort}`, UNITY_WEB_DEV_PUBLIC_ORIGIN: 'https://deployment.test',
+      UNITY_WEB_DEV_PUBLIC_PATH_PREFIX: publicPathPrefix,
       UNITY_WEB_DEV_API_MODE: 'admin' }
     // 清除开发终端中的路径覆盖，检查网关依靠自身相对位置定位交付目录。
     for (const key of ['UNITY_WEB_DEV_PLAYER_DIR', 'UNITY_WEB_DEV_ART_DIR', 'UNITY_WEB_DEV_DESCRIPTOR_FILE']) delete env[key]
@@ -93,9 +97,19 @@ for (const layout of ['public/unity-web', 'unity-web']) {
     assert.equal((await fetch(`${address}${resourcePath.replace('/current', '/delete')}`, { headers })).status, 404)
     const response = await fetch(`${address}/bootstrap`, { headers })
     assert.equal(response.status, 200)
-    const bootstrap = await response.json() as { build: Record<string, unknown> }
+    const bootstrap = await response.json() as {
+      build: Record<string, unknown>; art: { releaseBaseUrl: string }; business: { apiBaseUrl: string }
+    }
     // 相对地址包含版本快照；前端代理去掉应用根下的 unity-runtime 前缀后交给网关。
     assert.match(String(bootstrap.build.loaderUrl), /^\.\/unity-runtime\/packages\/[0-9a-f]{24}\/player\/Build\/player.loader.js$/)
+    const artUrl = new URL(bootstrap.art.releaseBaseUrl)
+    const sessionUrl = new URL(bootstrap.business.apiBaseUrl)
+    assert.equal(artUrl.origin, 'https://deployment.test')
+    assert.equal(sessionUrl.origin, artUrl.origin)
+    assert.match(artUrl.pathname.slice(publicPathPrefix.length), /^\/art\/[0-9a-f]{24}\/$/)
+    assert.match(sessionUrl.pathname.slice(publicPathPrefix.length), /^\/session\/[0-9a-f-]{36}$/)
+    assert.ok(artUrl.pathname.startsWith(`${publicPathPrefix}/art/`))
+    assert.ok(sessionUrl.pathname.startsWith(`${publicPathPrefix}/session/`))
     const playerUrl = String(bootstrap.build.loaderUrl).replace('./unity-runtime', '')
     // 主页面经同源代理读取线程脚本时，脚本自身必须携带隔离策略，防止卡在引擎初始化。
     const frameworkResponse = await fetch(`${address}${playerUrl.replace('player.loader.js', 'player.framework.js')}`)
@@ -148,7 +162,8 @@ for (const layout of ['public/unity-web', 'unity-web']) {
     assert.match(Buffer.from(changed.art.descriptorBase64, 'base64').toString(), /development/)
     assert.equal(await (await fetch(`${address}${changed.build.loaderUrl.replace('./unity-runtime', '')}`)).text(), 'development-fixture')
     assert.equal(await (await fetch(`${address}${playerUrl}`)).text(), 'fixture', '旧会话继续读取原资源')
-    const artPath = new URL(changed.art.releaseBaseUrl).pathname
+    // 模拟站点代理剥离前缀后的请求路径，核对本机与共享站点形态可读取相同资源。
+    const artPath = new URL(changed.art.releaseBaseUrl).pathname.slice(publicPathPrefix.length)
     assert.match(await (await fetch(`${address}${artPath}ArtReleaseManifest.json`)).text(), /development/)
     assert.equal((await fetch(`${address}${artPath}../../server/unityWebDevGateway.ts`)).status, 404)
     const persisted = JSON.parse(await readFile(path.join(root, 'config/webgpu-packages.json'), 'utf8'))

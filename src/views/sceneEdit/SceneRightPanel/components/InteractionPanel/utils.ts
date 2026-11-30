@@ -22,6 +22,7 @@ export const getActionProp = (
     | 'highlightColor'
     | 'highlightStatus'
     | 'observationTargetUuid'
+    | 'delayMs'
     | 'transitionTime'
     | 'smoothFactor'
     | 'jumpLink'
