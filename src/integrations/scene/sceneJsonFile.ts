@@ -17,7 +17,7 @@ import { retainOriginalScenePackages } from './twoDPackagePreservation'
 
 const PACKAGE_FIELDS = ['sceneJson', 'threeDJson', 'twoDJson', 'dependenciesJson'] as const
 
-/** 只接收正式四包文件；扩展名及浏览器提供的媒体类型不能代替内容校验。 */
+/** 统一返回正式四包；文件扩展名及媒体类型不能代替内容校验。 */
 export interface ValidatedSceneJsonFile {
   payload: SerializedSceneFourPackage
   documents: SceneFourPackageDocuments
@@ -132,13 +132,24 @@ export const validateSceneJsonFile = (value: unknown): ValidatedSceneJsonFile =>
   return { payload, documents }
 }
 
-/** 读取一个本功能导出的场景文件，兼容文本开头的字符编码标记。 */
+/**
+ * 接受导出的四包和参考项目的场景详情响应。详情响应以当前编辑修订为准，
+ * 只有缺少当前修订时才读取发布修订；存在但损坏的修订由统一校验报错。
+ */
 export const parseSceneJsonFile = (text: string): ValidatedSceneJsonFile => {
   let value: unknown
   try {
     value = JSON.parse(text.replace(/^\uFEFF/, ''))
   } catch {
     throw new Error('场景文件内容不是有效的 JSON，请检查文件是否损坏')
+  }
+  // API 响应的外壳只用于定位修订；场景编号和发布状态均不进入导入内容。
+  if (isScenePackageRecord(value) && 'code' in value) {
+    if (value.code !== 200 || !isScenePackageRecord(value.data))
+      throw new Error('场景详情响应未返回有效的场景数据')
+    const revision = value.data.currentRevision ?? value.data.publishedRevision
+    if (!isScenePackageRecord(revision)) throw new Error('场景详情响应缺少可导入的修订')
+    value = revision
   }
   return validateSceneJsonFile(value)
 }
@@ -249,7 +260,8 @@ export const importEditorSceneJsonFile = async (
   const waitActive = <T>(task: Promise<T>) => Promise.race([task, cancelled])
   let replacing = false
   try {
-    if (!/\.json$/i.test(file.name)) throw new Error('请选择 .json 格式的场景文件')
+    // 复制接口响应时可以直接保存为文本，后续仍走与正式文件相同的四包校验。
+    if (!/\.(?:json|txt)$/i.test(file.name)) throw new Error('请选择 JSON 或 TXT 格式的场景文件')
     const { payload, documents } = parseSceneJsonFile(await waitActive(file.text()))
     assertActive()
     const current = options.host.getStore().getScene()

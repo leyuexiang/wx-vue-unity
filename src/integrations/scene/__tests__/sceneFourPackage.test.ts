@@ -11,10 +11,14 @@ import {
   cloneScenePackageJsonValue,
   createSceneFourPackageDocuments,
   parseSceneFourPackagePayload,
+  serializeSceneFourPackage,
   serializeSceneDefinitionToFourPackages,
 } from '../sceneFourPackage'
 import { assembleSceneDefinitionFromRuntimeFragments } from '../sceneRuntimeFragmentAssembler'
 import { preserveUneditedThreeDDomain } from '../twoDPackagePreservation'
+import { parseSceneJsonFile } from '../sceneJsonFile'
+import { createEmptyDataConfig } from '@/types/data-config'
+import { projectThreeMapForUnity } from '@/unity-runtime/runtime/projectThreeMapForUnity'
 
 /**
  * 模拟真实二维组件导出的 Config 类实例。
@@ -438,6 +442,39 @@ describe('场景四包转换', () => {
       layout: { left: 10, top: 20 },
       series: [{ value: 1 }],
     })
+  })
+
+  it('直接导入参考详情的当前修订，保留隐藏地图和接口映射', () => {
+    const current = createDefaultThreeMapObject('reference-map')
+    current.visible = false
+    current.effect.params.surface.topStartColor = '#28ef05'
+    const dataConfig = createEmptyDataConfig([{ province: '北京', value: 28 }])
+    const request = dataConfig.requests![0]!
+    request.threeMapRole = 'province'
+    request.bindings = [
+      { kind: 'three-map', datasetRole: 'province', sourceField: 'province', targetField: 'provinceName', valueType: 'string' },
+      { kind: 'three-map', datasetRole: 'province', sourceField: 'value', targetField: 'value', valueType: 'number' },
+    ]
+    current.metadata = { ...current.metadata, dataConfig }
+    const scene = createSceneDefinition({
+      id: 'source', name: '参考地图场景', type: 'local3d', objects: [current],
+    })
+    const currentRevision = serializeSceneFourPackage(scene)
+    const publishedRevision = serializeSceneFourPackage({ ...scene, objects: [] })
+    // 源详情的身份、权限和发布状态不进入场景内容，目标场景编号由宿主指定。
+    const { payload } = parseSceneJsonFile(JSON.stringify({
+      code: 200, data: { sceneId: scene.id, currentRevision, publishedRevision },
+    }))
+    expect(payload).toEqual(currentRevision)
+    const restored = assembleSceneDefinitionFromRuntimeFragments({
+      manifest: { contentJson: payload }, options: { sceneId: 'destination' },
+    })
+    const map = restored.objects[0]!
+    expect(map.visible).toBe(false)
+    expect(map.effect).toEqual(current.effect)
+    expect(projectThreeMapForUnity(restored.objects)).toBeNull()
+    expect(projectThreeMapForUnity([{ ...map, visible: true }])?.params.labels.overrides)
+      .toContainEqual(expect.objectContaining({ provinceName: '北京', value: 28 }))
   })
 
   it.each(['gis', 'local3d'] as const)('保存并恢复 %s 场景中的中国 3D 地图组件', (sceneType) => {

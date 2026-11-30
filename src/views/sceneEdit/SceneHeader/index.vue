@@ -359,15 +359,16 @@ const isSelectedSceneEffect = computed(() => {
   )
 })
 
-const panelRouteKind = computed(() =>
+const panelRouteKind = computed(() => {
+  if (widgetPanelSelection.value.kind === 'none' && store.selectedThreeMapObjectId) return 'threeMap'
   // 顶部页签与右侧面板必须消费同一份效果选中态，否则热力场节点选中后顶部仍显示场景设置。
-  resolveSceneInspectorRouteKind(
+  return resolveSceneInspectorRouteKind(
     widgetPanelSelection.value.kind,
     currentTransformMaterialUuid.value,
     currentObjectLayerId.value,
     isSelectedSceneEffect.value,
-  ),
-)
+  )
+})
 
 const workspaceModeIconMap: Partial<Record<INSPECTOR_PANEL_ENUM, Component>> = {
   [INSPECTOR_PANEL_ENUM.Base]: Monitor,

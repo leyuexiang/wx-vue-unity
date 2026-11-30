@@ -20,6 +20,7 @@ import SceneMediaServerPanel from './components/ScenePanel/SceneMediaServerPanel
 import GisSettingsPanel from './components/ScenePanel/GisSettingsPanel.vue'
 import CameraPanel from './components/ScenePanel/CameraPanel.vue'
 import VegetationPanel from './components/ScenePanel/VegetationPanel.vue'
+import ThreeMapPanel from './components/ThreeMapPanel/index.vue'
 /** 统一使用领域选中态路由三维属性，Pinia 编号仅作为顶部页签和旧面板的兼容镜像。 */
 const inspectorPanel = defineModel<SCENE_PANEL_ENUM>('inspectorPanel', { default: SCENE_PANEL_ENUM.Base })
 const sceneStore = useSceneStore()
@@ -32,6 +33,11 @@ const isSceneObject = computed(() => !isWidget.value && Boolean(selectedSceneObj
 const scenePlatformStore = shallowRef<SceneStore | null>(null)
 const scenePlatformCommandBus = shallowRef<CommandBus | null>(null)
 const scenePlatformStoreRevision = ref(0)
+const isThreeMapSelection = computed(() => {
+  void scenePlatformStoreRevision.value
+  const id = selectedSceneObjectId.value
+  return Boolean(id && scenePlatformStore.value?.getObject(id)?.effect?.type === 'three-map')
+})
 let stopScenePlatformHostSubscription: (() => void) | null = null
 let stopScenePlatformStoreSubscription: (() => void) | null = null
 let stopSceneSelectionBinding: (() => void) | null = null
@@ -54,7 +60,7 @@ const bindSceneSelection = (store: SceneStore | null) => {
     getLegacySelectedObjectId: () => sceneStore.currentTransformMaterialUuid,
     setLegacySelectedObjectId: (objectId) => {
       sceneStore.setCurrentTransformMaterialUuid(objectId)
-      sceneStore.setSelectedThreeMapObjectId(objectId?.startsWith('three-map-') ? objectId : null)
+      sceneStore.setSelectedThreeMapObjectId(objectId && store.getObject(objectId)?.effect?.type === 'three-map' ? objectId : null)
     },
     clearWidgetSelectionWhenObjectSelected: () => widgetStore.clearCurrentWidgetSelection(),
   })
@@ -68,7 +74,8 @@ const bindSceneSelection = (store: SceneStore | null) => {
       scenePlatformStoreRevision.value += 1
     }
     if (event.type === 'selectionChanged') {
-      sceneStore.setSelectedThreeMapObjectId(event.objectId?.startsWith('three-map-') ? event.objectId : null)
+      const id = event.objectId
+      sceneStore.setSelectedThreeMapObjectId(id && store.getObject(id)?.effect?.type === 'three-map' ? id : null)
     }
   })
   scenePlatformStoreRevision.value += 1
@@ -108,8 +115,10 @@ onBeforeUnmount(() => {
       <div v-else-if="isSceneObject" class="scene-edit-inspector-shell">
         <el-scrollbar class="scene-edit-property-inspector">
           <div class="scene-edit-property-inspector__content">
+            <ThreeMapPanel v-if="isThreeMapSelection && (inspectorPanel === SCENE_PANEL_ENUM.Base || inspectorPanel === SCENE_PANEL_ENUM.Animation)"
+              :key="inspectorPanel" :mode="inspectorPanel === SCENE_PANEL_ENUM.Animation ? 'animation' : 'base'" />
             <SceneObjectBasePanel
-              v-if="inspectorPanel === SCENE_PANEL_ENUM.Base"
+              v-else-if="inspectorPanel === SCENE_PANEL_ENUM.Base"
               :store="scenePlatformStore"
               :command-bus="scenePlatformCommandBus"
               :store-revision="scenePlatformStoreRevision"

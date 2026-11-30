@@ -25,7 +25,7 @@ export function useFirstPersonPreview() {
 
   const configure = (next: SceneRuntime | null, objects: readonly SceneObject[], preferredId?: string) => {
     reset()
-    if (!(next instanceof UnityEditorSceneRuntime) || !next.capabilities.editing.firstPerson) return
+    if (!(next instanceof UnityEditorSceneRuntime) || !next.capabilities.editing.firstPerson || next.isThreeMapActive) return
     object.value = findFirstPersonStart(objects, preferredId)
     runtime = next
   }

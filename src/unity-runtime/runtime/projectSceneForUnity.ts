@@ -21,9 +21,11 @@ export const isUnityDeferredObject = (object: EditorObject, firstPersonSupported
 export const getUnityModelAssetId = (object: EditorObject): string =>
   String(object.asset?.metadata?.assetId ?? object.asset?.id ?? '').trim()
 
-export const getUnityDeferredRenderWarnings = (scene: EditorScene, weatherSupported = false, firstPersonSupported = true): string[] => {
+export const getUnityDeferredRenderWarnings = (scene: EditorScene, weatherSupported = false, firstPersonSupported = true,
+  threeMapSupported = false): string[] => {
   const names = [...new Set([
-    ...scene.objects.filter(object => isUnityDeferredObject(object, firstPersonSupported)).map((object) => `${object.name || object.id}（${object.type}）`),
+    ...scene.objects.filter(object => isUnityDeferredObject(object, firstPersonSupported) &&
+      !(threeMapSupported && object.type === 'effect' && object.effect?.type === 'three-map')).map((object) => `${object.name || object.id}（${object.type}）`),
     ...scene.effects.filter((effect) => effect.params.enabled !== false && !(weatherSupported && effect.type === 'weather' && effect.params.provider === 'enviro3')).map((effect) => effect.type),
   ])]
   if (!names.length) return []

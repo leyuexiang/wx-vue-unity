@@ -28,8 +28,11 @@ import type {
 import type { UnityCameraConfig, UnityFirstPersonAction, UnityInteractionActionDto, UnitySessionInitializePayload } from '../protocol/types'
 import { getUnityCameraConfig } from './editorCameraConfig'
 import type { VegetationSystemDefinition } from '@/scene-platform/core/types'
-import { checkVegetationTilesForUnity } from './vegetationTilesPreflight'
+import { checkVegetationTilesForUnity, hasUnresolvedVegetationAssets } from './vegetationTilesPreflight'
 import { pickLocalGroundPosition } from './pickLocalGroundPosition'
+import { isThreeMapObject, projectThreeMapForUnity } from './projectThreeMapForUnity'
+import { getDataConfigRequests, syncDataConfigRequestMirror, type ComponentDataConfig } from '@/types/data-config'
+import { requestInputSignature } from '@/integrations/scene/widgetRuntime/requestInputSignature'
 
 type VegetationSurfacePoint = [longitude: number, latitude: number, height: number]
 type ViewportPoint = [x: number, y: number]
@@ -70,6 +73,8 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
   private reconnecting: Promise<void> | null = null
   private sceneEpoch = 0
   private appliedCameraConfig = ''
+  private appliedThreeMap: string | null = null
+  private threeMapOperations = Promise.resolve()
   private cancelVegetationPick: (() => void) | null = null
 
   cancelVegetationPointPick(): void {
@@ -147,6 +152,32 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
 
   get cameraAvailable(): boolean { return this.unity?.capabilities?.features['camera.control'] === true }
   get vegetationAvailable(): boolean { return this.unity?.capabilities?.features['vegetation.instanced'] === true }
+  get isThreeMapActive(): boolean { return this.appliedThreeMap !== null }
+
+  private syncThreeMap(objects: readonly SceneObject[], reloaded = false): Promise<void> {
+    const unity = this.unity
+    if (!unity || !this.capabilities.effects.threeMapTakeover) return Promise.resolve()
+    const epoch = this.sceneEpoch
+    const isCurrent = () => unity === this.unity && epoch === this.sceneEpoch && !this.disposed
+    // 显示与隐藏可能连续发生。待前一次回执落定后比较签名，避免应用中的地图漏发隐藏命令。
+    const operation = this.threeMapOperations.then(async () => {
+      if (!isCurrent()) return
+      if (reloaded) this.appliedThreeMap = null
+      const snapshot = projectThreeMapForUnity(objects)
+      const signature = snapshot ? JSON.stringify(snapshot) : null
+      if (signature === this.appliedThreeMap) return
+      await unity.controlThreeMap(snapshot ? { action: 'apply', ...snapshot } : { action: 'clear' })
+      if (isCurrent()) this.appliedThreeMap = signature
+    })
+    this.threeMapOperations = operation.catch(() => undefined)
+    return operation
+  }
+
+  async resetThreeMapCamera(): Promise<void> {
+    await this.operations
+    await this.threeMapOperations
+    if (this.isThreeMapActive) await this.unity?.controlThreeMap({ action: 'resetCamera' })
+  }
 
   /** 等待本场景和预览切换就绪，再将键鼠焦点交给真实播放器。 */
   async controlFirstPerson(action: UnityFirstPersonAction): Promise<void> {
@@ -342,6 +373,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     // 资源面板根据真实协商结果开放模型入口；这里表示可加载已发布模型，不表示按网页地址直接导入文件。
     this.capabilities.assets.glb = unity.capabilities.objectTypes.includes('model') && unity.capabilities.features['scene.loadDraft'] !== false
     this.capabilities.editing.firstPerson = unity.capabilities.objectTypes.includes('camera') && unity.capabilities.features['firstPerson.control'] === true
+    this.capabilities.effects.threeMapTakeover = unity.capabilities.features['threeMap.control'] === true
     this.capabilities.effects.weather = unity.capabilities.features['weather.enviro3'] === true
     this.capabilities.effects.weatherRuntime = this.capabilities.effects.weather
     this.capabilities.effects.atmosphere = this.capabilities.effects.weather
@@ -353,10 +385,16 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     this.unsubscribe.push(unity.on('selectionChanged', ({ instanceId }) => {
       this.options.getHost()?.getStore().setSelectedObjectId(instanceId)
     }))
-    this.unsubscribe.push(unity.on('objectInteraction', ({ instanceId, eventType }) => {
-      if (!this.objectMap.has(instanceId)) return
-      // 引擎只在预览模式发出此通知；再校验对象仍在当前 Runtime，拒绝过期或已删除目标。
-      this.objectInteractionListeners.forEach((listener) => listener({ objectId: instanceId, eventType }))
+    this.unsubscribe.push(unity.on('objectInteraction', ({ instanceId, eventType, metadata }) => {
+      const object = this.objectMap.get(instanceId)
+      if (!object) return
+      // 省面点击在编辑态选中地图，预览态向既有业务动作交付省份数据。
+      if (this.editingEnabled && isThreeMapObject(object) && eventType === 'click') {
+        this.options.getHost()?.getStore().setSelectedObjectId(instanceId)
+        return
+      }
+      this.objectInteractionListeners.forEach((listener) =>
+        listener({ objectId: instanceId, eventType, ...(metadata ? { metadata } : {}) }))
     }))
     this.unsubscribe.push(unity.on('transformCommitted', ({ instanceId, transform, source }) => {
       // 程序写入的回声仍去重。新版播放器标出手柄提交，避免同一对象的并发回声掩盖刚完成的拖拽。
@@ -390,14 +428,14 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     await super.loadScene(scene)
     await this.unity.describeWeather?.()
     if (this.disposed || this.unity !== connection || epoch !== this.sceneEpoch) return
-    if (imageryTarget && this.cameraAvailable) {
+    if (imageryTarget && this.cameraAvailable && !this.isThreeMapActive) {
       await this.controlCamera({ action: 'visit', waypoint: imageryTarget })
       if (this.disposed || this.unity !== connection || epoch !== this.sceneEpoch) return
     }
     this.reportDeferredObjects()
     this.options.onStatus('Unity 场景已就绪')
     const hasFirstPersonPreview = !this.editingEnabled && this.capabilities.editing.firstPerson && findFirstPersonStart(scene.objects)
-    const autoPlayPath = openingScene && !hasFirstPersonPreview && scene.type === 'gis' && scene.cameraPaths?.find(path => path.enabled && path.autoPlay)
+    const autoPlayPath = openingScene && !this.isThreeMapActive && !hasFirstPersonPreview && scene.type === 'gis' && scene.cameraPaths?.find(path => path.enabled && path.autoPlay)
     if (autoPlayPath && this.cameraAvailable) {
       void this.controlCamera({ action: 'play', path: autoPlayPath }).catch(error => {
         if (epoch === this.sceneEpoch) this.options.onStatus(error instanceof Error ? error.message : '自动播放相机路径失败')
@@ -407,6 +445,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
 
   override clearScene(): void {
     this.sceneEpoch++
+    this.appliedThreeMap = null
     super.clearScene()
     const unity = this.unity
     this.operations = this.operations.then(async () => { await unity?.clearScene() })
@@ -415,11 +454,37 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
 
   override async upsertObject(object: SceneObject, options?: { runtimeOnly?: boolean }): Promise<void> {
     const previous = this.objectMap.get(object.id)
+    if (isThreeMapObject(object)) {
+      if (options?.runtimeOnly && !isThreeMapObject(previous)) return
+      if (isThreeMapObject(previous)) {
+        const dataConfig = object.metadata?.dataConfig as ComponentDataConfig | undefined
+        const previousConfig = previous.metadata?.dataConfig as ComponentDataConfig | undefined
+        if (options?.runtimeOnly) {
+          if (!dataConfig || !previousConfig || !sameThreeMapRequests(dataConfig, previousConfig, true)) return
+          // 交互动作可临时修改请求参数。只接收行数据，新参数由调度器管理，渲染器沿用已保存的字段映射。
+          const results = getDataConfigRequests(dataConfig)
+          const current = syncDataConfigRequestMirror({
+            ...previousConfig,
+            requests: getDataConfigRequests(previousConfig).map((request, index) =>
+              ({ ...request, dataset: results[index]!.dataset })),
+          })
+          object = { ...previous, metadata: { ...previous.metadata, dataConfig: current } }
+        } else if (previousConfig && sameThreeMapRequests(dataConfig, previousConfig)) {
+          // 只改显隐和样式时保留最新接口结果，恢复显示无需等待下一轮请求。
+          object = { ...object, metadata: { ...object.metadata, dataConfig: previousConfig } }
+        }
+      }
+    }
     const existedInUnity = previous !== undefined && !this.isDeferredInUnity(previous)
     await super.upsertObject(object)
     this.reportDeferredObjects()
     if (!this.unity || !this.scene) return
     await this.operations
+    if (isThreeMapObject(object) && (!previous || isThreeMapObject(previous))) {
+      // 地图是独立的画面接管效果，属性和数据变更不重载业务模型或地形。
+      await this.syncThreeMap(this.scene.objects)
+      return
+    }
     // SceneStore also holds deferred objects. A type change can enter or leave the Unity projection.
     // 层级和同级顺序由完整快照提交，避免单对象更新留下旧父级。
     const representationChanged = previous !== undefined && (
@@ -478,6 +543,11 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     const previous = this.objectMap.get(objectId)
     super.removeObject(objectId)
     this.reportDeferredObjects()
+    if (isThreeMapObject(previous) && this.scene && this.unity) {
+      const operation = this.operations.then(() => this.scene && !this.disposed ? this.syncThreeMap(this.scene.objects) : undefined)
+      this.operations = operation.catch(() => undefined)
+      return operation
+    }
     if (!previous || this.isDeferredInUnity(previous)) return
     if (!this.scene || !this.unity) return
     const scene = this.scene, connection = this.unity
@@ -558,11 +628,16 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     if (!unity) return Promise.resolve(false)
     const operation = this.operations.then(async () => {
       const current = this.objectMap.get(objectId)
-      if (!current || this.isDeferredInUnity(current)) return false
+      const isMap = isThreeMapObject(current) && this.capabilities.effects.threeMapTakeover
+      if (!current || (!isMap && this.isDeferredInUnity(current))) return false
       if (current.visible === visible) return true
 
       const next = { ...current, visible }
       await super.upsertObject(next)
+      if (isMap) {
+        try { await this.syncThreeMap(this.scene?.objects ?? []); return true }
+        catch (error) { await super.upsertObject(current); throw error }
+      }
       this.programmaticUpdates.add(objectId)
       try {
         await unity.updateObject(projectObjectForUnity(next))
@@ -692,9 +767,11 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
   private reportDeferredObjects(): void {
     if (!this.scene) return
     const warnings = getUnityDeferredRenderWarnings({ ...this.scene, effects: [...this.effectMap.values()] },
-      this.capabilities.effects.weather, this.capabilities.editing.firstPerson === true)
+      this.capabilities.effects.weather, this.capabilities.editing.firstPerson === true, this.capabilities.effects.threeMapTakeover)
     if (this.scene.vegetation?.enabled && !this.vegetationAvailable)
       warnings.push('当前播放器需要更新后才能显示植被，种植配置已保存在场景中。')
+    else if (hasUnresolvedVegetationAssets(this.scene.vegetation))
+      warnings.push('部分植被资源地址暂不可用，当前仅恢复种植配置。')
     if (this.type === 'gis' && (this.scene.settings.three as Record<string, unknown> | undefined)?.gis &&
       this.unity?.capabilities?.features['gis.surfaceSettings'] !== true)
       warnings.push('当前 Unity 播放器需更新后才能应用高程夸张、影像调色和场景原点；配置已保留。')
@@ -716,14 +793,17 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     if (!this.unity) throw new Error('Unity 运行时尚未连接')
     const unity = this.unity
     const epoch = this.sceneEpoch
-    await checkVegetationTilesForUnity(scene.vegetation, this.options.mode,
+    // 只从发给播放器的快照排除未解析植被，保留完整草稿供编辑、保存和后续重试。
+    const vegetation = hasUnresolvedVegetationAssets(scene.vegetation) ? undefined : scene.vegetation
+    await checkVegetationTilesForUnity(vegetation, this.options.mode,
       unity.capabilities?.features['vegetation.publishedInstancing.v3'] === true)
     if (unity !== this.unity || epoch !== this.sceneEpoch || this.disposed) throw new Error('植被所在场景已切换')
     const storeScene = this.options.getHost()?.getStore().getScene()
     const effects = storeScene?.id === scene.id ? storeScene.effects : [...this.effectMap.values()]
     const current = storeScene?.id === scene.id ? storeScene : scene
     const projectionScene = useCurrentEffects && scene.id === this.scene?.id
-      ? { ...scene, effects, settings: current.settings } : scene
+      ? { ...scene, effects, settings: current.settings, vegetation }
+      : vegetation === scene.vegetation ? scene : { ...scene, vegetation }
     const supportsFirstPerson = this.capabilities.editing.firstPerson === true
     const draft = this.projectedInstanceIds === null
       ? projectSceneForUnity(projectionScene, supportsFirstPerson)
@@ -758,6 +838,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
       const objects = omitted.size ? draft.objects.filter((object) => !omitted.has(object.instanceId)) : draft.objects
       try {
         await unity.loadScene({ ...draft, objects, resources, camera })
+        await this.syncThreeMap(projectionScene.objects, true)
         this.deferredDescendants = descendants
         this.appliedCameraConfig = JSON.stringify(camera)
         return
@@ -796,4 +877,21 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     else void transport?.disconnect().catch(() => undefined)
     super.dispose()
   }
+}
+
+/** 比对请求标识和映射。接收轮询结果时兼容临时请求参数，并过滤已更改映射的旧响应。 */
+function sameThreeMapRequests(
+  left?: ComponentDataConfig,
+  right?: ComponentDataConfig,
+  allowRuntimeParameters = false,
+): boolean {
+  if (left === right) return true
+  const leftRequests = getDataConfigRequests(left)
+  const rightRequests = getDataConfigRequests(right)
+  return leftRequests.length === rightRequests.length && leftRequests.every((request, index) => {
+    const previous = rightRequests[index]!
+    if (request.id !== previous.id || request.request.type !== previous.request.type) return false
+    const source = allowRuntimeParameters ? { ...request, request: previous.request, dataset: previous.dataset } : request
+    return requestInputSignature(source) === requestInputSignature(previous)
+  })
 }

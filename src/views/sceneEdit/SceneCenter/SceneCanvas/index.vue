@@ -5,7 +5,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import LayerDOM from './LayerDOM/index.vue'
 import Loading from '@/components/Loading/index.vue'
 import { useSceneStore, useSceneWidgetStore } from '@/stores/sceneEditStore'
-import { createSceneDefinition, createViewportHost, type ViewportHost } from '@/scene-platform'
+import { createCreateObjectCommand, createDefaultThreeMapObject, createSceneDefinition, createViewportHost, type ViewportHost } from '@/scene-platform'
 import { getStagePointerCoordinate } from '@/utils/renderScene/pointerCoordinate'
 import { MITT_ON_KEY_ENUM, DRAG_MODEL_ENUM } from '@/enums'
 import type { EditorCreationModel } from '@/integrations/scene/editorCreationRouter'
@@ -26,6 +26,8 @@ import { serializeSceneDefinitionToFourPackages } from '@/integrations/scene/sce
 import { appLogger } from '@/utils/logger'
 import { dispatchEditorHistory } from '@/integrations/scene/editorSceneUndoRedoAdapter'
 import { beginEditorSceneOperation, editorSceneOperation } from '@/integrations/scene/editorSceneOperationGate'
+import { runConfirmedEditorCommand } from '@/integrations/scene/editorSceneCommandTransaction'
+import { createSnowflakeId } from '@/utils/snowflakeId'
 import { UnityEditorSceneRuntime } from '@/unity-runtime/runtime/UnityEditorSceneRuntime'
 import { isUnityRenderModeConfigured, unityRenderConfig, type UnityRenderMode } from '@/unity-runtime/renderMode'
 import { createDim3dSceneChunkReadSession, type Dim3dSceneChunkReadSession } from '@/integrations/scene/dim3dSceneChunkReader'
@@ -160,6 +162,21 @@ const clearSelectionFromViewportBlank = (event: MouseEvent) => {
 const startDrag = (value: unknown) => { drag = value as EditorCreationModel; template = null }
 const cancelDrag = () => { drag = null; template = null }
 const startTemplateDrag = (value: unknown) => { template = value as ApplyEditorDim3dTemplateInput; drag = null }
+
+/** 地图接管画面，沿用参考工程的起点约定与同一场景只允许一个地图的命令校验。 */
+const createChinaMap = async (target: ViewportHost) => {
+  if (!target.getRuntime().capabilities.effects.threeMapTakeover) throw new Error('请更新播放器以使用中国3D地图')
+  const store = target.getStore()
+  const coordinate = store.getScene().coordinateSystem
+  const object = createDefaultThreeMapObject(createSnowflakeId(), coordinate.kind === 'wgs84' ? {
+    kind: 'geo', longitude: coordinate.defaultLongitude, latitude: coordinate.defaultLatitude, height: coordinate.defaultHeight,
+    heading: 0, pitch: 0, roll: 0, scale: 1, altitudeMode: 'absolute',
+  } : undefined)
+  const applied = await runConfirmedEditorCommand(target, 'execute', createCreateObjectCommand(object),
+    () => !disposed && host === target, () => store.setSelectedObjectId(object.id))
+  return applied ? object.id : null
+}
+
 const drop = async (event: DragEvent) => {
   event.preventDefault()
   // 创建完成前禁止再次放置，保证异步失败时仍能精确补偿刚写入的那条命令。
@@ -198,7 +215,9 @@ const drop = async (event: DragEvent) => {
       releaseOperation = beginEditorSceneOperation('createObject')
       releaseCanvasOperation = releaseOperation
       const activeHost = host
-      const id = await createEditorUnityObject(item, { clientX: event.clientX, clientY: event.clientY }, {
+      const id = item.modelType === DRAG_MODEL_ENUM.Effect && item.effectType === 'three-map'
+        ? await createChinaMap(activeHost)
+        : await createEditorUnityObject(item, { clientX: event.clientX, clientY: event.clientY }, {
         host: activeHost, isActive: () => !disposed && host === activeHost,
         // 舞台会按编辑区缩放居中；先还原成舞台逻辑像素，再由 Runtime 按 Unity 画布尺寸归一化。
         toRuntimeScreenPoint: (point) => renderSurface.value

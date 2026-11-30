@@ -17,6 +17,7 @@ import {
   type UnitySceneSnapshotDto,
   type UnityModelPreviewAction,
   type UnityFirstPersonAction,
+  type UnityThreeMapAction,
 } from '@/unity-runtime/protocol/types'
 import type { UnityCloudRuntime, UnityRuntimeEventMap } from './UnityCloudRuntime'
 import { authContext } from '@/auth/authContext'
@@ -79,6 +80,14 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
     return this.schedule(async () => {
       if (this.capabilities?.features['firstPerson.control'] !== true) throw new Error('当前播放器需要更新后才能进入第一人称')
       this.assertSuccess(await this.send<UnityFirstPersonAction, { active: boolean }>('editor.v1.firstPerson.control', action))
+    })
+  }
+
+  /** 地图接管和草稿装载共用同一业务队列，旧代次不能回写当前画面。 */
+  controlThreeMap(action: UnityThreeMapAction): Promise<void> {
+    return this.schedule(async () => {
+      if (this.capabilities?.features['threeMap.control'] !== true) throw new Error('请更新播放器以使用中国3D地图')
+      this.assertSuccess(await this.send<UnityThreeMapAction, unknown>('editor.v1.threeMap.control', action))
     })
   }
   /** 等待播放器处理已送达的鼠标输入及其提交事件。只确认时序，不读取或替换三维对象。 */

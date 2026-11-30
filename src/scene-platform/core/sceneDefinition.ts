@@ -1783,7 +1783,11 @@ function validateSceneEffect(effect: SceneEffectDraft, effectIndex: number, issu
  * 第一阶段先把最关键的字段完整性与 GIS / Local 边界校验收敛在这里，
  * 避免上层出现“引擎差异分裂”或把半结构化数据透传给 Runtime。
  */
-export function validateSceneDefinition(scene: SceneDefinitionDraft): SceneValidationResult {
+export function validateSceneDefinition(
+  scene: SceneDefinitionDraft,
+  /** 从已持久化的四包恢复时允许植被仅保留资源编号，其他领域约束仍然有效。 */
+  options: { allowUnresolvedVegetationAssets?: boolean } = {},
+): SceneValidationResult {
   const issues: string[] = []
   const hasSupportedType = scene.type === 'gis' || scene.type === 'local3d'
 
@@ -1879,7 +1883,9 @@ export function validateSceneDefinition(scene: SceneDefinitionDraft): SceneValid
   validateSceneStreaming(scene.streaming, scene.id, scene.objects, issues)
   validateCameraPaths(scene.cameraPaths, scene.type, issues)
   if (scene.vegetation !== undefined) {
-    issues.push(...validateVegetationSystemDefinition(scene.vegetation, scene.type).issues)
+    issues.push(...validateVegetationSystemDefinition(scene.vegetation, scene.type, {
+      requireAssetUrls: !options.allowUnresolvedVegetationAssets,
+    }).issues)
   }
 
   const seenLayerIds = new Set<string>()
@@ -1960,7 +1966,10 @@ export function serializeSceneDefinition(scene: SceneDefinition): string {
 /**
  * 从 JSON 字符串解析并校验 SceneDefinition。
  */
-export function parseSceneDefinition(serialized: string): SceneDefinition {
+export function parseSceneDefinition(
+  serialized: string,
+  options?: Parameters<typeof validateSceneDefinition>[1],
+): SceneDefinition {
   const parsed = JSON.parse(serialized) as SceneDefinitionDraft
   const migrated = migrateSceneDefinitionDraft(parsed)
   const normalized = applySceneDefinitionCompatibilityDefaults(migrated)
@@ -1978,7 +1987,7 @@ export function parseSceneDefinition(serialized: string): SceneDefinition {
           ...normalized,
           streaming: repairedStreaming,
         }
-  const validation = validateSceneDefinition(repaired)
+  const validation = validateSceneDefinition(repaired, options)
 
   if (validation.issues.length > 0) {
     throw new Error(`Invalid scene definition: ${validation.issues.join(' ')}`)

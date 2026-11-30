@@ -47,6 +47,9 @@ const projectDataConfigForPollingSignature = (
       extractor: item.extractor,
       bindings: item.bindings,
       filterFn: item.filterFn,
+      // 地图角色和合并方式会改变同一组响应的投影，必须参与调度输入。
+      threeMapRole: item.threeMapRole,
+      mergeMode: item.mergeMode,
       deletedAutoMappingTargets: item.deletedAutoMappingTargets,
     })),
   }

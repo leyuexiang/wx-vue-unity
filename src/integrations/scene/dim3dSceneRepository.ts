@@ -215,7 +215,7 @@ export const parseFourPackageRevision = async (
   detail: Dim3dSceneDetailVo,
   revision: NonNullable<Dim3dSceneDetailVo['currentRevision']>,
   /** 文件导入属于内容复制，直接使用复制场景的植被清理规则，不查询或继承来源发布。 */
-  options: { copyVegetation?: boolean } = {},
+  options: { copyVegetation?: boolean; requireVegetationAssetUrls?: boolean } = {},
 ): Promise<SceneDefinition | null> => {
   const presentFields = FOUR_PACKAGE_FIELD_NAMES.filter(
     (fieldName) => typeof revision[fieldName] === 'string' && revision[fieldName]!.trim(),
@@ -313,6 +313,8 @@ export const parseFourPackageRevision = async (
         // 管理页改名不一定重写四包，详情名称才是目标管理名称；文件覆盖也沿用同一口径。
         ...(detail.name?.trim() ? { name: detail.name } : {}),
         resolvedAssetUrls: { ...resolvedAssetUrls, ...savedVegetationUrls },
+        // 地址补全依赖资源权限；编辑器仍需恢复地图和其他配置。已发布版本继续执行严格校验。
+        allowUnresolvedVegetationAssets: options.requireVegetationAssetUrls !== true,
       },
     })
   } catch (error) {
@@ -335,7 +337,9 @@ const parseRevision = async (
         twoDJson: revision.twoDJson!, dependenciesJson: revision.dependenciesJson!,
       })
     }
-    const fourPackageScene = await parseFourPackageRevision(detail, revision)
+    const fourPackageScene = await parseFourPackageRevision(detail, revision, {
+      requireVegetationAssetUrls: revisionKind === 'published',
+    })
     if (fourPackageScene) return fourPackageScene
   }
 

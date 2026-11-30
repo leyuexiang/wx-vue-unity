@@ -50,6 +50,8 @@ export interface AssembleSceneDefinitionOptions {
    * 不在这里发起网络请求，也不依赖具体宿主的资源接口。
    */
   resolvedAssetUrls?: Readonly<Record<string, string>>
+  /** 编辑修订可保留缺少运行时地址的植被引用，公开发布分片仍要求已解析地址。 */
+  allowUnresolvedVegetationAssets?: boolean
 }
 
 export interface SceneRuntimeFragmentAssemblyInput {
@@ -1701,7 +1703,9 @@ export const assembleSceneDefinitionFromRuntimeFragments = (
   }
 
   // 通过核心解析器完成最终的 GIS/local3d 变换校验和默认值归一化，避免组装器维护第二套领域校验。
-  return parseSceneDefinition(JSON.stringify(createSceneDefinition(candidate as never)))
+  return parseSceneDefinition(JSON.stringify(createSceneDefinition(candidate as never)), {
+    allowUnresolvedVegetationAssets: input.options?.allowUnresolvedVegetationAssets,
+  })
 }
 
 /** 语义更短的别名，便于编辑器和预览加载适配器按“组装”语义调用。 */

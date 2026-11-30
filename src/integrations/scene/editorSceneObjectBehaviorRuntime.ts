@@ -88,7 +88,7 @@ export const createEditorSceneObjectBehaviorRuntime = (
   }
   const stopRuntimeInteraction = host?.getRuntime().subscribeObjectInteraction?.((event) => {
     if (disposed || (!previewActive && !previewEntering)) return
-    void handleObjectInteraction(event.objectId, event.eventType)
+    void handleObjectInteraction(event)
   })
   const stopStoreSubscription = store?.subscribe((event) => {
     if (event.type === 'sceneLoaded') {
@@ -213,10 +213,7 @@ export const createEditorSceneObjectBehaviorRuntime = (
   }
 
   /** 只运行与引擎回传触发类型一致的已启用事件，编辑模式选择仍与业务事件隔离。 */
-  const handleObjectInteraction = async (
-    objectId: string,
-    eventType: SceneObjectInteractionEvent['eventType'],
-  ) => {
+  const handleObjectInteraction = async ({ objectId, eventType, metadata }: SceneObjectInteractionEvent) => {
     const targetSceneGeneration = sceneGeneration
     const targetObjectGeneration = objectGenerationById.get(objectId) ?? 0
     const source = getCurrentRuntimeObject(objectId)
@@ -241,7 +238,9 @@ export const createEditorSceneObjectBehaviorRuntime = (
         return runInteractionSequence(blocks, (block) => {
           const current = getCurrentRuntimeObject(objectId, source)
           if (!current) return
-          return evaluateBlock(objectId, current, block, targetSceneGeneration, targetObjectGeneration)
+          // 省份和点击数据只参与本次规则求值，不能写入地图对象或影响轮询快照。
+          const context = metadata ? { ...current, metadata: { ...current.metadata, ...metadata } } : current
+          return evaluateBlock(objectId, context, block, targetSceneGeneration, targetObjectGeneration)
         }, isActive)
       }, isActive)
     } catch (error) {

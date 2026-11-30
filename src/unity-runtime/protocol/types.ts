@@ -1,4 +1,5 @@
 import type { RuntimeWeatherConfig } from './weather'
+import type { UnityThreeMapSnapshot } from '../runtime/projectThreeMapForUnity'
 import type { SceneStreamingConfig, VegetationSystemDefinition } from '@/scene-platform/core/types'
 import type { SceneObject, SceneResource, UnityCameraConfig, UnityGeospatialScene } from '@/scene-core'
 export type { UnityCameraConfig } from '@/scene-core'
@@ -123,6 +124,7 @@ export type UnityEditorMethod =
   | 'editor.v1.vegetation.control'
   | 'editor.v1.camera.control'
   | 'editor.v1.firstPerson.control'
+  | 'editor.v1.threeMap.control'
   | 'editor.v1.weather.describe'
   | 'editor.v1.weather.apply'
   | 'editor.v1.weather.getState'
@@ -150,6 +152,12 @@ export type UnityModelPreviewAction =
 
 /** 只在进入和退出时发送命令，按键与鼠标继续使用播放器已有输入通道。 */
 export type UnityFirstPersonAction = { action: 'enter'; instanceId: string } | { action: 'exit' }
+
+/** 两端播放器共用地图表现快照，动态数据已由现有前端映射转换为可绘制值。 */
+export type UnityThreeMapAction =
+  | ({ action: 'apply' } & UnityThreeMapSnapshot)
+  | { action: 'clear' }
+  | { action: 'resetCamera' }
 
 /** 只传递可序列化动作参数；Unity 运行时根据稳定实例编号解析草稿对象。 */
 export type UnityInteractionActionDto =

@@ -91,6 +91,8 @@ export interface ObjectInteractionSwitchViewOptions {
 export interface SceneObjectInteractionEvent {
   objectId: string
   eventType: 'click' | 'dblclick' | 'mouseenter' | 'mouseleave'
+  /** 专项呈现器提供的点击内容，仅用于本次动作条件和取值。 */
+  metadata?: Record<string, unknown>
 }
 
 /** 相机路径点三维操控器只开放位置移动和姿态旋转两种明确模式。 */

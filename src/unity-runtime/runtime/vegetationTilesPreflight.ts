@@ -1,10 +1,21 @@
-import type { VegetationSystemDefinition } from '@/scene-platform/core/types'
+import type { AssetRef, VegetationSystemDefinition } from '@/scene-platform/core/types'
 import type { UnityRenderMode } from '../renderMode'
 
 type Tile = {
   content?: { uri?: string; url?: string }
   contents?: Array<{ uri?: string; url?: string }>
   children?: Tile[]
+}
+
+/** 四包可以只保存植被资产编号。地址尚未解析时，保留编辑草稿并暂缓原生植被加载。 */
+export function hasUnresolvedVegetationAssets(vegetation: VegetationSystemDefinition | undefined): boolean {
+  if (!vegetation?.enabled) return false
+  const missingUrl = (asset: AssetRef | undefined) => asset !== undefined && !asset.url?.trim()
+  return vegetation.speciesCatalog.some(({ modelAsset }) =>
+    missingUrl(modelAsset) || modelAsset.modelLodVariants?.some(variant => !variant.url?.trim())) ||
+    vegetation.layers.some(layer => missingUrl(layer.manifestAsset) || missingUrl(layer.tilesetAsset) ||
+      missingUrl(layer.deltaAsset) || Object.values(layer.densityTilesetAssets ?? {}).some(missingUrl)) ||
+    missingUrl(vegetation.publication?.manifestAsset) || missingUrl(vegetation.publication?.tilesetAsset)
 }
 
 /** The current Cesium WebGPU player does not expand i3dm instances correctly. */

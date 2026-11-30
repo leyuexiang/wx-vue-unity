@@ -16,10 +16,11 @@
       <el-icon :size="20"><Upload /></el-icon>
     </button>
   </el-tooltip>
+  <!-- 同时接受正式四包文件和保存为纯文本的场景详情响应。 -->
   <input
     ref="inputRef"
     type="file"
-    accept=".json,application/json"
+    accept=".json,.txt,application/json,text/plain"
     hidden
     aria-label="选择场景文件"
     @change="handleFile"

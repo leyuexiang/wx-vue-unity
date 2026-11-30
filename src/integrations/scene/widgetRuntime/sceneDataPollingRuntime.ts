@@ -1261,6 +1261,11 @@ export class SceneDataPollingRuntime {
     }
     /** 先更新内存快照再等待引擎，保证同一对象的其它并发请求在最新结果上继续合并。 */
     this.runtimeObjectSnapshots.set(objectId, nextObject)
-    await this.options.applySceneObject?.(nextObject)
+    // 地图请求只刷新数据集，运行时沿用最新的地图样式和显隐，避免迟到结果恢复旧面板状态。
+    if (nextObject.effect?.type === 'three-map') {
+      await this.options.applySceneObject?.(nextObject, { runtimeOnly: true })
+    } else {
+      await this.options.applySceneObject?.(nextObject)
+    }
   }
 }

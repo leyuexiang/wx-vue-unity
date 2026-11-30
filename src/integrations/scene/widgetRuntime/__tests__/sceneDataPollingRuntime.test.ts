@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SceneObject } from '@/scene-platform'
+import { createDefaultThreeMapObject, createSceneDefinition } from '@/scene-platform'
+import { UnityEditorSceneRuntime } from '@/unity-runtime/runtime/UnityEditorSceneRuntime'
 import {
   createEmptyDataConfig,
   createEmptyRequestGlobalConfig,
@@ -183,6 +185,53 @@ describe('SceneDataPollingRuntime', () => {
     runtime.dispose()
     // 生命周期结束即释放来源读端口，防止下一场景误读上一场景的对象编号。
     expect(getSceneRequestParameterSourceConfig('object-1')).toBeNull()
+  })
+
+  it('将接口新结果投影为地图飞线，并保留请求发出后的地图显隐', async () => {
+    const map = createDefaultThreeMapObject('map-1')
+    map.visible = false
+    map.effect.params.flights.visible = true
+    const dataConfig = createPublicDataConfig()
+    const config = dataConfig.requests![0]!
+    config.request = dataConfig.request
+    config.threeMapRole = 'flight'
+    config.mergeMode = 'replace'
+    config.bindings = [
+      { kind: 'three-map', datasetRole: 'flight', sourceField: 'from', targetField: 'sourceProvince', valueType: 'string' },
+      { kind: 'three-map', datasetRole: 'flight', sourceField: 'to', targetField: 'targetProvince', valueType: 'string' },
+    ]
+    map.metadata = { ...map.metadata, dataConfig }
+    const scene = createSceneDefinition({
+      id: 'map-scene', name: '地图测试', type: 'local3d', objects: [map],
+      coordinateSystem: { kind: 'local', unit: 'meter', upAxis: 'Y', gridEnabled: true },
+    })
+    const renderer = { loadScene: vi.fn(), controlThreeMap: vi.fn() }
+    const runtime = new UnityEditorSceneRuntime('local3d', { mode: 'webgpu', getHost: () => null, onStatus: vi.fn() })
+    Object.assign(runtime, { unity: renderer })
+    runtime.capabilities.effects.threeMapTakeover = true
+    await runtime.loadScene(scene)
+    await runtime.setObjectVisibleAsync(map.id, true)
+    vi.mocked(customizeHttpRequest).mockResolvedValue({ data: [{ from: '北京', to: '广东' }] })
+    const polling = new SceneDataPollingRuntime({
+      getSceneObjects: () => scene.objects,
+      getPublicRequests: () => [createPublicRequest()],
+      getRequestGlobalConfig: createEmptyRequestGlobalConfig,
+      applySceneObject: (object, options) => runtime.upsertObject(object, options),
+    })
+    try {
+      await polling.start()
+      expect(renderer.controlThreeMap).toHaveBeenLastCalledWith(expect.objectContaining({
+        action: 'apply', params: expect.objectContaining({
+          flights: expect.objectContaining({ routes: [expect.objectContaining({
+            source: { mode: 'province', provinceName: '北京' },
+            target: { mode: 'province', provinceName: '广东' },
+          })] }),
+        }),
+      }))
+      expect(scene.objects[0]?.visible).toBe(false)
+    } finally {
+      polling.dispose()
+    }
   })
 
   it('销毁后清除定时器，并丢弃已发出请求的迟到结果', async () => {

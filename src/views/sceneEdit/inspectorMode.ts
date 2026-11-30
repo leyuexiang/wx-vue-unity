@@ -9,6 +9,7 @@ export type SceneInspectorRouteKind =
   | 'widgetGroup'
   | 'multiWidget'
   | 'effect'
+  | 'threeMap'
 
 export type WidgetPanelSelectionKind =
   | 'none'
@@ -83,6 +84,8 @@ export const getSceneInspectorPanelItems = (
   routeKind: SceneInspectorRouteKind,
 ): SceneInspectorPanelItem[] => {
   if (routeKind === 'scene') return SYSTEM_INSPECTOR_PANEL_ITEMS
+  // 地图有自己的动画参数，沿用现有动画页签及场景对象的数据、事件和状态页。
+  if (routeKind === 'threeMap') return OBJECT_INSPECTOR_PANEL_ITEMS
   if (routeKind === 'widget') return OBJECT_INSPECTOR_PANEL_ITEMS
   if (routeKind === 'sceneObject' || routeKind === 'effect') {
     return SCENE_OBJECT_INSPECTOR_PANEL_ITEMS

@@ -1,10 +1,11 @@
 import type { SceneDefinition, SceneObject, SceneTransform } from '@/scene-core'
 import type { UnityGizmoMode, UnityRuntimeCapabilities } from '@/unity-runtime/protocol/types'
 import type { UnityInteractionActionDto } from '@/unity-runtime/protocol/types'
+import type { SceneObjectInteractionEvent } from '@/scene-platform/runtime/sceneRuntime'
 
 export interface UnityRuntimeEventMap {
   selectionChanged: { instanceId: string | null }
-  objectInteraction: { instanceId: string; eventType: 'click' | 'dblclick' | 'mouseenter' | 'mouseleave' }
+  objectInteraction: Omit<SceneObjectInteractionEvent, 'objectId'> & { instanceId: string }
   transformPreview: { instanceId: string; transform: SceneTransform }
   /** 手柄产生的提交，即使同一对象另有程序写入在途，也要写入前端历史。 */
   transformCommitted: { instanceId: string; transform: SceneTransform; source?: 'gizmo' }
