@@ -148,7 +148,6 @@ const onDragEnd = () => {
 
 const loadTemplates = async () => {
   try {
-    // 模板入口只存在于“系统资源”属于界面规则；分页接口需与模板管理保持一致，不发送旧资源归属筛选。
     templateGroups.value = await loadDim3dTemplateGroups()
   } catch {
     templateGroups.value = []

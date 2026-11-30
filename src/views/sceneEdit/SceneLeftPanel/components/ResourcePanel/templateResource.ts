@@ -187,15 +187,15 @@ const resolveRowsWithConcurrency = async (
 /**
  * 构建编辑器模板分页参数。
  *
- * “模板只展示在系统资源页签”属于编辑器界面归属，不等同于模板分页数据的 resourceBelong 字段。
- * 新快照模板没有该旧字段，因此查询口径必须与模板管理一致，只按模板类型和分页条件读取。
+ * 文件型与快照目录都在分页前按上线状态筛选，避免下线模板进入分类、搜索和封面加载。
+ * “系统资源”是编辑器入口，模板归属仍由目录自身决定，因此不传资源归属筛选。
  */
 export function createEditorTemplatePageParams(
   templateType: Dim3dTemplateType,
   pageNum: number,
   pageSize: number,
 ): Dim3dTemplatePageParams {
-  return { templateType, pageNum, pageSize }
+  return { templateType, status: 'ONLINE', pageNum, pageSize }
 }
 
 const loadAllTemplateRows = async (templateType: Dim3dTemplateType) => {
