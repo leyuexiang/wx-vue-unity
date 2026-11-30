@@ -37,7 +37,6 @@ import {
   mapSceneObjectsToStructureContents,
 } from '@/integrations/scene/editorSceneObjectTree'
 import { deleteEditorSceneSubtrees } from '@/integrations/scene/editorSceneSubtreeDeletion'
-import { copyEditorSceneSubtrees } from '@/integrations/scene/editorSceneSubtreeCopy'
 import { createEditorUnityGroup } from '@/integrations/scene/editorUnityCreationAdapter'
 import {
   buildEditorSceneObjectLayerGroups,
@@ -100,6 +99,7 @@ import {
   resolveAutomaticSceneObjectCategory,
   resolveStructureSelectionExpansion,
   STRUCTURE_SELECTION_EXPANSION_KEY,
+  STRUCTURE_SCENE_OBJECT_SELECTION_KEY,
   type SceneObjectStructureCategory,
   type StructureSelectionEntry,
   type StructureSelectionExpansion,
@@ -159,8 +159,8 @@ export const useStructurePanel = () => {
   const contextMenuRef = ref<HTMLElement>()
   const contextMenu = ref(createHiddenStructureContextMenuState())
   const scenePlatformStore = ref<SceneStore | null>(null)
-  // 多选只为批量删除保存稳定编号，视口和属性面板沿用单选目标。
-  const selectedSceneObjectIds = ref(new Set<string>())
+  // 复制和删除共用结构树的多选编号，视口和属性面板仍使用主选中目标。
+  const selectedSceneObjectIds = inject(STRUCTURE_SCENE_OBJECT_SELECTION_KEY, () => ref(new Set<string>()), true)
   const scenePlatformBridge = ref<RuntimeBridge | null>(null)
   const scenePlatformCommandBus = ref<Pick<CommandBus, 'execute' | 'cancelLatest'> | null>(null)
   const scenePlatformStoreRevision = ref(0)
@@ -2050,27 +2050,6 @@ export const useStructurePanel = () => {
   }
 
   const deleteSelectedSceneObjects = () => deleteManagedNodes([...selectedSceneObjectIds.value])
-  const copyableSelection = computed(() => {
-    void scenePlatformStoreRevision.value
-    const platform = scenePlatformStore.value
-    if (!platform) return []
-    const primary = platform.getSelectedObjectId()
-    // 沿用结构面板的多选集合；普通单选使用场景仓库中的权威编号。
-    return selectedSceneObjectIds.value.size
-      ? [...selectedSceneObjectIds.value]
-      : primary && platform.getObject(primary) ? [primary] : []
-  })
-  const copySelectedSceneObjects = async () => {
-    const host = getActiveSceneViewportHost()
-    if (!host || host.getStore() !== toRaw(scenePlatformStore.value) || editorSceneOperation.value) return
-    try {
-      if (await copyEditorSceneSubtrees(host, copyableSelection.value) && getActiveSceneViewportHost() === host) {
-        selectedSceneObjectIds.value = new Set()
-      }
-    } catch (error) {
-      ElMessage.warning(error instanceof Error ? error.message : '无法复制所选节点')
-    }
-  }
   const deleteMesh = (item: SceneAllContentsItem) => {
     if (editorSceneOperation.value) return
     if (scenePlatformStore.value?.getObject(item.uuid)) return deleteManagedNodes([item.uuid])
@@ -2352,8 +2331,6 @@ export const useStructurePanel = () => {
     deleteMesh,
     selectedSceneObjectIds,
     deleteSelectedSceneObjects,
-    copyableSelection,
-    copySelectedSceneObjects,
     editorSceneOperation,
     deleteWidget,
     updateWidgetVisible,

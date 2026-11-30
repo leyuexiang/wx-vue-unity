@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { reactive } from 'vue'
 import { DRAG_MODEL_ENUM, MODEL_ENUM } from '@/enums'
+import { geometryDataList } from '@/config/leftDragDataList'
 import { createSceneDefinition, createViewportHost, createUpdateObjectTransformCommand, type ViewportHost } from '@/scene-platform'
 import type { SceneDefinition as UnityScene } from '@/scene-core'
 import type { FileModel } from '@/types/threeScene'
@@ -368,6 +369,44 @@ describe('模型拖拽到双端运行时', () => {
     expect(unity.loadScene.mock.lastCall?.[0].objects).toContainEqual(expect.objectContaining({
       instanceId: id, transform: expect.objectContaining({ space: 'wgs84', position: [110.02, 19.03, 28] }),
     }))
+  })
+
+  it.each(['cloud', 'webgpu'] as const)('地理场景通过 %s 将基础几何体底部放在拾取地面', async (mode) => {
+    const { host, runtime, unity } = await setup('gis', mode)
+    const pickWorldPosition = vi.fn(async () => ({ kind: 'geo', position: [110.02, 19.03, 28] }))
+    Object.assign(runtime, { renderContainer: { clientWidth: 800, clientHeight: 400 } })
+    Object.assign(unity, { pickWorldPosition })
+    const options = { host, isActive: () => true, toRuntimeScreenPoint: () => ({ x: 600, y: 100 }) }
+    // 按播放器原生网格的中心离地高度判断：平面保留两厘米间隙，防止与地表深度重叠。
+    const expected = new Map([
+      ['BoxGeometry', 28.5], ['CapsuleGeometry', 29], ['CylinderGeometry', 29],
+      ['PlaneGeometry', 28.02], ['SphereGeometry', 28.5],
+    ])
+    for (const item of geometryDataList) {
+      const id = await createEditorUnityObject(item, { clientX: 500, clientY: 150 }, options)
+      const height = expected.get(item.type)
+      expect(height).toBeDefined()
+      expect(host.getStore().getObject(id!)?.transform).toMatchObject({ kind: 'geo', altitudeMode: 'absolute', height })
+      expect(unity.loadScene.mock.lastCall?.[0].objects).toContainEqual(expect.objectContaining({
+        instanceId: id, transform: expect.objectContaining({ space: 'wgs84', position: [110.02, 19.03, height] }),
+      }))
+    }
+    expect(pickWorldPosition).toHaveBeenCalledTimes(expected.size)
+    const packages = serializeSceneDefinitionToFourPackages(host.getStore().getScene())
+    const reopened = assembleSceneDefinitionFromRuntimeFragments({
+      manifest: { contentJson: packages }, options: { sceneId, sceneType: 'gis' },
+    })
+    expect(reopened.objects.map(object => object.transform)).toEqual(host.getStore().getObjects().map(object => object.transform))
+  })
+
+  it('地理场景拖入几何体时未拾取到地表，不创建对象', async () => {
+    const { host, runtime, unity } = await setup('gis')
+    vi.spyOn(runtime, 'pickWorldPosition').mockResolvedValue(null)
+    await expect(createEditorUnityObject(geometryDataList[0]!, { clientX: 500, clientY: 150 }, {
+      host, isActive: () => true, toRuntimeScreenPoint: () => ({ x: 600, y: 100 }),
+    })).rejects.toThrow('没有可用的地面落点')
+    expect(host.getStore().getObjects()).toEqual([])
+    expect(unity.loadScene).not.toHaveBeenCalled()
   })
 
   it.each([

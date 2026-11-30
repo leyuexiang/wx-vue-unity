@@ -103,6 +103,7 @@
       v-if="sceneLockReady && splitPanesReady"
       :render-mode="renderMode"
       :revision-no="sceneBaseRevisionNo"
+      :scene-lock-lost="sceneLockLost"
       @scene-load-state-change="handleSceneLoadStateChange"
       @renderer-disconnected="handleRendererDisconnected"
     />
@@ -158,8 +159,9 @@ import SceneOperation from './SceneCenter/SceneOperation/index.vue'
 import EditDialog from '../resourceManage/templateManage/EditDialog.vue'
 import { useSceneStore } from '@/stores/sceneEditStore'
 import { useRoute, useRouter } from 'vue-router'
-import { ref, onMounted, onUnmounted, getCurrentInstance, computed, nextTick } from 'vue'
+import { ref, onMounted, onUnmounted, getCurrentInstance, computed, nextTick, provide } from 'vue'
 import { provideVegetationStructure } from './vegetationStructure'
+import { STRUCTURE_SCENE_OBJECT_SELECTION_KEY } from './SceneLeftPanel/components/StructurePanel/structurePanelSelectionHelpers'
 import { MITT_ON_KEY_ENUM } from '@/enums'
 import {
   heartbeatDim3dScene,
@@ -237,6 +239,8 @@ let requestedFirstPersonId: string | undefined
 const teleportTo = ref('#scene')
 const activeLeftPanel = ref(LEFT_SCENE_PANEL_ENUM.Resource)
 const activeInspectorPanel = ref(RIGHT_SCENE_PANEL_ENUM.Base)
+// 多选只属于当前编辑页，画布复制与结构项操作从同一份选中状态读取编号。
+provide(STRUCTURE_SCENE_OBJECT_SELECTION_KEY, ref(new Set<string>()))
 provideVegetationStructure(() => {
   activeInspectorPanel.value = RIGHT_SCENE_PANEL_ENUM.Vegetation
 })

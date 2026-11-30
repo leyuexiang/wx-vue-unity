@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, getCurrentInstance, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import LayerDOM from './LayerDOM/index.vue'
@@ -11,6 +11,8 @@ import { MITT_ON_KEY_ENUM, DRAG_MODEL_ENUM } from '@/enums'
 import type { EditorCreationModel } from '@/integrations/scene/editorCreationRouter'
 import { createEditorUnityObject } from '@/integrations/scene/editorUnityCreationAdapter'
 import { clearEditorSceneSelection } from '@/integrations/scene/editorSceneSelectionAdapter'
+import { copyEditorSceneSubtrees } from '@/integrations/scene/editorSceneSubtreeCopy'
+import { shouldDuplicateEditorSceneObjectByKeyboard } from '@/integrations/scene/editorSceneObjectMutationAdapter'
 import { calculateSceneStageLayout } from '@/utils/sceneStage'
 import { loadEditorSceneDefinition, loadEditorSceneDefinitionIntoHost } from '@/integrations/scene/editorSceneLoadAdapter'
 import { ensureEditorGisDefaultImageryLayer } from '@/integrations/scene/editorGisDefaultLayerAdapter'
@@ -34,6 +36,7 @@ import { createDim3dSceneChunkReadSession, type Dim3dSceneChunkReadSession } fro
 import { bindDim3dSceneChunkProjection } from '@/integrations/scene/dim3dSceneChunkProjection'
 import { ensureEnabledEditorSceneWeather } from '@/integrations/scene/editorSceneWeatherAdapter'
 import { useVegetationViewportSelection } from '../../vegetationStructure'
+import { STRUCTURE_SCENE_OBJECT_SELECTION_KEY } from '../../SceneLeftPanel/components/StructurePanel/structurePanelSelectionHelpers'
 
 /** 画布编排二维覆盖层与双端三维运行时，资源创建统一进入各自的命令链路。 */
 const emit = defineEmits<{
@@ -41,7 +44,7 @@ const emit = defineEmits<{
   /** 仅转发当前画布的异常断开，由持锁的编辑页统一解锁并关闭页签。 */
   rendererDisconnected: [message: string]
 }>()
-const props = defineProps<{ renderMode: UnityRenderMode | null; revisionNo?: number }>()
+const props = defineProps<{ renderMode: UnityRenderMode | null; revisionNo?: number; sceneLockLost?: boolean }>()
 const route = useRoute()
 const widgetStore = useSceneWidgetStore()
 const sceneStore = useSceneStore()
@@ -50,6 +53,7 @@ const viewport = ref<HTMLElement>()
 const stage = ref<HTMLElement>()
 const renderSurface = ref<HTMLElement>()
 const vegetationViewport = useVegetationViewportSelection(stage, renderSurface)
+const sceneObjectSelection = inject(STRUCTURE_SCENE_OBJECT_SELECTION_KEY, null)
 const dimensions = ref({ width: 0, height: 0 })
 const loading = ref(true)
 const runtimeMessage = ref('')
@@ -251,10 +255,30 @@ const replayHistory = (direction: 'undo' | 'redo') => dispatchEditorHistory(dire
   onError: (error) => ElMessage.error(error instanceof Error ? error.message : '历史回放失败，请检查场景状态'),
 })
 
+/** 同一个快捷键按当前选择交给二维仓库或三维复制事务。种植区域选中时两类对象都已清选。 */
+const duplicateSelection = (event: KeyboardEvent, activeHost: ViewportHost) => {
+  const store = activeHost.getStore()
+  if (props.sceneLockLost || store.getScene().settings.readOnly === true) return
+  const widgetIds = widgetStore.currentWidgetsIds ?? []
+  const objectId = store.getSelectedObjectId()
+  if (!widgetIds.length && !objectId) return
+  event.preventDefault()
+  // 长按只复制一次。三维多选须包含当前主选中编号，避免使用已经失效的结构面板多选状态。
+  if (event.repeat) return
+  if (widgetIds.length) widgetStore.duplicateWidgets(widgetIds)
+  else if (objectId) {
+    const selection = sceneObjectSelection?.value
+    const ids = selection?.has(objectId) ? [...selection] : [objectId]
+    void copyEditorSceneSubtrees(activeHost, ids).catch((error) => {
+      if (!disposed && host === activeHost) ElMessage.warning(error instanceof Error ? error.message : '无法复制所选节点')
+    })
+  }
+}
+
 /** 文本输入不抢占快捷键；选中组件的编辑事务继续交给来源仓库记录唯一历史。 */
 const handleKey = (event: KeyboardEvent) => {
   // 门禁期间不允许快捷键穿插历史，否则创建失败补偿可能撤销到用户的其他操作。
-  if (isWidgetPreview() || disposed || !host || loading.value || editorSceneOperation.value) return
+  if (isWidgetPreview() || disposed || !host || loading.value || editorSceneOperation.value || event.defaultPrevented) return
   const target = event.target as HTMLElement | null
   if (target?.closest('input, textarea, select, [contenteditable="true"], .monaco-editor, .el-dialog, .el-drawer')) return
   const modifier = event.ctrlKey || event.metaKey
@@ -268,9 +292,15 @@ const handleKey = (event: KeyboardEvent) => {
     void replayHistory('redo')
     return
   }
+  if (shouldDuplicateEditorSceneObjectByKeyboard({
+    key: event.key, target: event.target, composing: event.isComposing,
+    ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, altKey: event.altKey,
+  })) {
+    duplicateSelection(event, host)
+    return
+  }
   const ids = widgetStore.currentWidgetsIds ?? []
   if ((event.key === 'Delete' || event.key === 'Backspace') && ids.length) { event.preventDefault(); widgetStore.deleteWidgets(ids) }
-  if (modifier && event.key.toLowerCase() === 'd' && ids.length) { event.preventDefault(); widgetStore.duplicateWidgets(ids) }
 }
 
 onMounted(async () => {

@@ -1,4 +1,7 @@
-import type { ComputedRef, InjectionKey } from 'vue'
+import type { ComputedRef, InjectionKey, Ref } from 'vue'
+
+/** 结构面板与画布快捷键共用同一份三维多选编号，更新时仍以场景仓库的主选中项为准。 */
+export const STRUCTURE_SCENE_OBJECT_SELECTION_KEY: InjectionKey<Ref<Set<string>>> = Symbol('structureSceneObjectSelection')
 
 /**
  * 判断当前鼠标事件是否为主键点击。

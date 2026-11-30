@@ -7,9 +7,23 @@ import { resolveSceneStreamingConfigForRuntime } from '@/scene-platform/core/sce
 import type { SceneDefinition as UnityScene, SceneObject as UnityObject, SceneTransform as UnityTransform } from '@/scene-core'
 import { projectInstanceDefinition } from '@/scene-core/model/instanceDefinition'
 
-const primitiveNames: Record<string, string> = {
-  BoxGeometry: 'cube', SphereGeometry: 'sphere', CapsuleGeometry: 'capsule',
-  CylinderGeometry: 'cylinder', PlaneGeometry: 'plane', CircleGeometry: 'plane',
+// 与播放器创建的原生网格对应。半高以网格原点为基准，单位为米。
+const unityPrimitives: Readonly<Record<string, { type: string; halfHeight: number } | undefined>> = {
+  BoxGeometry: { type: 'cube', halfHeight: 0.5 },
+  SphereGeometry: { type: 'sphere', halfHeight: 0.5 },
+  CapsuleGeometry: { type: 'capsule', halfHeight: 1 },
+  CylinderGeometry: { type: 'cylinder', halfHeight: 1 },
+  PlaneGeometry: { type: 'plane', halfHeight: 0 },
+  CircleGeometry: { type: 'plane', halfHeight: 0 },
+}
+
+/** 新建地理几何体的中心离地高度，使用播放器沿本地竖轴的缩放。水平平面留出两厘米，避免与地表深度重叠。 */
+export function getUnityPrimitiveGroundOffset(object: EditorObject): number | undefined {
+  if (object.type !== 'primitive') return undefined
+  const primitive = unityPrimitives[String(object.metadata?.editorGeometryType ?? '')]
+  if (!primitive) return undefined
+  const scale = object.transform.scale
+  return primitive.halfHeight === 0 ? 0.02 : primitive.halfHeight * Math.abs(typeof scale === 'number' ? scale : scale[1])
 }
 
 const unityDraftObjectTypes = new Set<EditorObject['type']>(['model', 'primitive', 'group'])
@@ -97,7 +111,7 @@ export const projectObjectForUnity = (object: EditorObject, sceneId?: string): U
   const resourceKey = object.asset?.id?.trim()
   if (object.type === 'model' && !resourceKey) throw new Error(`模型 ${object.name} 缺少稳定资产编号`)
   const geometryName = String(object.metadata?.editorGeometryType ?? '')
-  const primitiveType = primitiveNames[geometryName]
+  const primitiveType = unityPrimitives[geometryName]?.type
   if (object.type === 'primitive' && !primitiveType) {
     throw new Error(`当前 Unity 渲染暂不支持几何体：${geometryName || object.name}`)
   }

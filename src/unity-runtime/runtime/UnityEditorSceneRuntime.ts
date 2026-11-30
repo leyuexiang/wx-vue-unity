@@ -44,6 +44,7 @@ export interface UnityEditorSceneRuntimeOptions {
   /** 固定发布只读模式将完整资源授权交给本次播放器会话。 */
   publicationResources?: UnitySessionInitializePayload['publicationResources']
   getHost: () => ViewportHost | null
+  /** 报告当前渲染提示，空字符串清除画布上的状态。 */
   onStatus: (message: string) => void
   onWarnings?: (messages: string[]) => void
   /** 云渲染连接确认失败且通道清理完毕后通知编辑页；正常退出、短暂抖动及普通业务报错不会触发。 */
@@ -433,7 +434,8 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
       if (this.disposed || this.unity !== connection || epoch !== this.sceneEpoch) return
     }
     this.reportDeferredObjects()
-    this.options.onStatus('Unity 场景已就绪')
+    // 场景已可操作，清除加载提示。资源告警由独立回调继续显示。
+    this.options.onStatus('')
     const hasFirstPersonPreview = !this.editingEnabled && this.capabilities.editing.firstPerson && findFirstPersonStart(scene.objects)
     const autoPlayPath = openingScene && !this.isThreeMapActive && !hasFirstPersonPreview && scene.type === 'gis' && scene.cameraPaths?.find(path => path.enabled && path.autoPlay)
     if (autoPlayPath && this.cameraAvailable) {

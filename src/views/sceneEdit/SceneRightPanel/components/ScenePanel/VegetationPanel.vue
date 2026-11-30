@@ -476,16 +476,6 @@ function removeRule() {
   selectedRuleId.value = ''
   changed()
 }
-function cloneRule() {
-  if (!draft.value || !rule.value) return
-  const copy = snapshot(rule.value)
-  copy.id = uid('planting')
-  copy.name += ' 副本'
-  copy.enabled = false
-  draft.value.rules.push(copy)
-  selectedRuleId.value = copy.id
-  changed()
-}
 function renameImageryRegion(name: string) {
   const region = selectedImageryRegion.value
   if (!region) return
@@ -1331,11 +1321,6 @@ onBeforeUnmount(() => {
                   :disabled="!!drawing || picking"
                   @click="flyToRule"
                   >定位</el-button
-                ><el-button
-                  size="small"
-                  :disabled="!!drawing || picking"
-                  @click="cloneRule"
-                  >复制</el-button
                 ><el-button
                   size="small"
                   :disabled="!!drawing || picking"

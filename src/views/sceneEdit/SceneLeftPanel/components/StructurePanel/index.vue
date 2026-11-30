@@ -65,7 +65,7 @@
           <img :src="createGroupIcon" alt="" />
         </button>
         <button
-          v-else-if="activeStructureCategory !== 'vegetation'"
+          v-else-if="showsSceneObjectStructure"
           type="button"
           class="scene-edit-structure-create-group"
           title="创建空业务分组"
@@ -75,7 +75,7 @@
         >
           <img :src="createGroupIcon" alt="" />
         </button>
-        <div v-if="hierarchyDrag" class="scene-edit-structure-root-drop"
+        <div v-if="showsSceneObjectStructure && hierarchyDrag" class="scene-edit-structure-root-drop"
           :class="{ 'is-drop-active': hierarchyDrop?.key === 'root' && !hierarchyDrop.error }"
           @dragover="previewHierarchyDrop($event, { kind: 'root' })" @dragleave="clearHierarchyDrop"
           @drop="commitHierarchyDrop($event, { kind: 'root' })">
@@ -83,20 +83,17 @@
         </div>
       </div>
 
-      <div v-if="activeStructureCategory !== 'widget' && (copyableSelection.length || hierarchyRenameTarget)" class="px-3 pb-2">
+      <div v-if="showsSceneObjectStructure && (selectedSceneObjectIds.size > 1 || hierarchyRenameTarget)" class="px-3 pb-2">
         <el-button v-if="hierarchyRenameTarget" size="small" plain
           :disabled="!canEditHierarchyRows || hierarchyRenameTarget.locked" @click="renameHierarchySelection">
           重命名节点
-        </el-button>
-        <el-button v-if="copyableSelection.length" size="small" plain :disabled="Boolean(editorSceneOperation)" @click="copySelectedSceneObjects">
-          复制所选节点（{{ copyableSelection.length }}）
         </el-button>
         <el-button v-if="selectedSceneObjectIds.size > 1" size="small" type="danger" plain :disabled="Boolean(editorSceneOperation)" @click="deleteSelectedSceneObjects">
           删除所选节点（{{ selectedSceneObjectIds.size }}）
         </el-button>
       </div>
 
-      <div v-if="activeStructureCategory !== 'widget' && hierarchySelection.length" class="px-3 pb-2 flex gap-2 items-center">
+      <div v-if="showsSceneObjectStructure && hierarchySelection.length" class="px-3 pb-2 flex gap-2 items-center">
         <el-select
           aria-label="父节点"
           :empty-values="[null, undefined]"
@@ -142,8 +139,8 @@
             </div>
           </div>
 
-          <!-- 业务层级使用一个滚动窗口，图层标题和节点共用行坐标。 -->
-          <div v-if="sceneHierarchyRows" class="scene-edit-structure-group scene-edit-structure-group--scene-objects"
+          <!-- 分类列表互斥。业务层级使用一个滚动窗口，图层标题和节点共用行坐标。 -->
+          <div v-else-if="sceneHierarchyRows" class="scene-edit-structure-group scene-edit-structure-group--scene-objects"
             title="选择节点以编辑属性，按住 Ctrl 或 Command 多选"
             @dragover="overHierarchyWindow" @dragleave="leaveHierarchyWindow" @dragend="finishHierarchyDrag">
             <div v-if="!sceneHierarchyRows.length" class="scene-edit-structure-empty">
@@ -234,7 +231,7 @@
 
           <!-- 无业务层级的场景沿用原图层列表及拖拽。 -->
           <div
-            v-else-if="activeStructureCategory !== 'widget'"
+            v-else-if="showsSceneObjectStructure"
             class="scene-edit-structure-group scene-edit-structure-group--scene-objects"
             title="选择节点以编辑属性，按住 Ctrl 或 Command 多选"
           >
@@ -800,12 +797,15 @@ const {
   deleteMesh,
   selectedSceneObjectIds,
   deleteSelectedSceneObjects,
-  copyableSelection,
-  copySelectedSceneObjects,
   editorSceneOperation,
   deleteWidget,
   updateWidgetVisible,
 } = useStructurePanel()
+
+// 种植区域使用独立列表，模型和三维组件才使用业务节点操作栏及兼容图层列表。
+const showsSceneObjectStructure = computed(() =>
+  activeStructureCategory.value === 'model' || activeStructureCategory.value === 'three-dimensional-component',
+)
 
 const structureScrollbar = ref<ScrollbarInstance>()
 const hierarchyScrollTop = ref(0)

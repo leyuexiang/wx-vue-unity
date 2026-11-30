@@ -8,7 +8,7 @@ import {
   type SceneObject,
   type ViewportHost,
 } from '@/scene-platform'
-import { projectObjectForUnity } from '@/unity-runtime/runtime/projectSceneForUnity'
+import { getUnityPrimitiveGroundOffset, projectObjectForUnity } from '@/unity-runtime/runtime/projectSceneForUnity'
 import type { EditorCreationModel } from './editorCreationRouter'
 import { runConfirmedEditorCommand } from './editorSceneCommandTransaction'
 import { appLogger } from '@/utils/logger'
@@ -76,13 +76,14 @@ export async function createEditorUnityObject(
       if (picked?.kind === (scene.type === 'gis' ? 'geo' : 'local') &&
         picked.position?.length === 3 && picked.position.every(Number.isFinite)) position = picked.position
     } catch (error) {
-      // 普通场景应将定位错误告知用户。地理场景保留原有的默认落点行为。
+      // 普通场景直接报告引擎错误。地理场景在下方按资源类型决定是否允许默认落点。
       if (scene.type !== 'gis') throw error
-      appLogger.warn('EditorUnityCreation', 'GIS 拖放落点读取失败，已回退到场景默认坐标', error)
+      appLogger.warn('EditorUnityCreation', 'GIS 拖放落点读取失败', error)
     }
   }
   if (!context.isActive() || store.getScene().id !== scene.id) return null
-  if (scene.type === 'local3d' && context.toRuntimeScreenPoint && !position) {
+  // 从画布拖入几何体时要求命中地表，避免取点失败后把物体放到地图默认原点。
+  if (context.toRuntimeScreenPoint && !position && (scene.type === 'local3d' || model.modelType === DRAG_MODEL_ENUM.Geometry)) {
     throw new Error('释放位置没有可用的地面落点，请拖到画面中的地面后重试')
   }
   const resolvedPosition = position && { longitude: position[0], latitude: position[1], height: position[2] }
@@ -95,9 +96,13 @@ export async function createEditorUnityObject(
 
   // 创建命令写入真实本地坐标，渲染、保存和重做共享同一落点。
   if (position && object.transform.kind === 'local') object.transform.position = position
-  // 成功拾取时保留地表经纬高；回退场景原点时清除历史视觉偏移，保存值与默认海拔一致。
-  if (!position && object.type === 'model' && object.transform.kind === 'geo' && scene.coordinateSystem.kind === 'wgs84') {
-    object.transform.height = scene.coordinateSystem.defaultHeight
+  if (object.transform.kind === 'geo' && scene.coordinateSystem.kind === 'wgs84') {
+    const groundHeight = position?.[2] ?? scene.coordinateSystem.defaultHeight
+    const primitiveOffset = getUnityPrimitiveGroundOffset(object)
+    // GIS 映射器会为旧版地图几何体放大尺寸。播放器直接创建原生网格，必须按实际半高计算落点。
+    if (primitiveOffset !== undefined) object.transform.height = groundHeight + primitiveOffset
+    // 上传模型由播放器对齐可视网格底部，地理锚点使用实测地面高程或场景默认海拔。
+    else if (object.type === 'model') object.transform.height = groundHeight
   }
   object.metadata = {
     ...object.metadata,

@@ -6,8 +6,9 @@ import { UnityEditorSceneRuntime } from '../runtime/UnityEditorSceneRuntime'
 
 const missingId = '2113165756231753730'
 const createFixture = (mode: 'cloud' | 'webgpu' = 'webgpu') => {
+  const onStatus = vi.fn()
   const onWarnings = vi.fn()
-  const runtime = new UnityEditorSceneRuntime('gis', { mode, getHost: () => null, onStatus: vi.fn(), onWarnings })
+  const runtime = new UnityEditorSceneRuntime('gis', { mode, getHost: () => null, onStatus, onWarnings })
   const scene = createSceneDefinition({ id: 'gis', name: 'GIS', type: 'gis', coordinateSystem: {
     kind: 'wgs84', defaultLongitude: 110, defaultLatitude: 19, defaultHeight: 0, terrainEnabled: false,
   } })
@@ -24,12 +25,12 @@ const createFixture = (mode: 'cloud' | 'webgpu' = 'webgpu') => {
     if (draft.resources.some((resource) => resource.assetId === missingId)) throw new Error(`当前美术版本不存在资源键: ${missingId}`)
   }), updateObject: vi.fn(async () => {}), setSelection: vi.fn() }
   Object.assign(runtime, { unity })
-  return { runtime, scene, unity, onWarnings }
+  return { runtime, scene, unity, onStatus, onWarnings }
 }
 
 describe('missing models in a Unity art release', () => {
   it.each(['cloud', 'webgpu'] as const)('keeps a missing model in saved data and renders the available scene (%s)', async (mode) => {
-    const { runtime, scene, unity, onWarnings } = createFixture(mode)
+    const { runtime, scene, unity, onStatus, onWarnings } = createFixture(mode)
     const saved = serializeSceneDefinitionToFourPackages(scene)
     await runtime.loadScene(scene)
     expect(unity.loadScene).toHaveBeenCalledTimes(2)
@@ -38,6 +39,9 @@ describe('missing models in a Unity art release', () => {
     expect(rendered.resources.map((resource) => resource.assetId)).toEqual(['1'])
     expect(runtime.hasObject('missing')).toBe(true)
     expect(serializeSceneDefinitionToFourPackages(scene)).toEqual(saved)
+    // 可用场景加载成功后清除进度提示，缺失资源仍在单独的告警区显示。
+    expect(onStatus).toHaveBeenCalledWith('正在加载 Unity 场景')
+    expect(onStatus).toHaveBeenLastCalledWith('')
     expect(onWarnings).toHaveBeenLastCalledWith([expect.stringContaining(`用户模型（资源 ${missingId}）`)])
     runtime.setSelectedObject('missing')
     expect(unity.setSelection).toHaveBeenLastCalledWith(null)
