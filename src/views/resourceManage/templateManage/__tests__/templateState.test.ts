@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getTemplateSnapshotLabel, resolveTemplateSnapshotMetadata } from '../templateState'
+import { DIM3D_TEMPLATE_TYPE } from '@/servers/manual/dim3d/api/template'
+import { createTemplateListRequestParams, getTemplateSnapshotLabel, resolveTemplateSnapshotMetadata } from '../templateState'
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }))
 vi.mock('@/request.ts', () => ({ default: request }))
@@ -7,6 +8,17 @@ vi.mock('@/servers/manual/dim3d/api/auth', () => ({ getDim3dHeaders: () => ({}) 
 vi.mock('@/servers/manual/dim3d/api/constants', () => ({ DIM3D_PLATFORM_API_PREFIX: '/api' }))
 
 beforeEach(() => request.mockReset())
+
+/** 管理端的全部状态包含下线记录，选择已下线时继续在合并目录中过滤。 */
+it.each([['all', undefined], ['OFFLINE', 'OFFLINE']] as const)(
+  '管理端保留 %s 状态查询',
+  (status, expected) => {
+    expect(createTemplateListRequestParams({
+      status, search: '', category: '', templateType: DIM3D_TEMPLATE_TYPE.INDUSTRY,
+      pageNum: 1, pageSize: 10,
+    })).toMatchObject({ includeSnapshots: true, status: expected })
+  },
+)
 
 describe('模板卡片及创建弹窗的快照资料', () => {
   it('合并分页缺字段时用模板业务编号补查，并校验返回的快照编号', async () => {
