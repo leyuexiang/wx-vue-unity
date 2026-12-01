@@ -28,6 +28,7 @@ import { readImportedVegetationAddress } from './importVegetationPublication'
 import { restorePersistedWeatherEffects } from './editorSceneWeatherAdapter'
 import { hasWeatherProvider } from '@/scene-platform/effects/weather'
 import { readThreeDTargetOrder } from './threeDPackageEditMerge'
+import { readModelCollision } from '@/scene-platform/core/modelCollision'
 
 /** 真实运行态接口返回的通用发布分片。字段均来自 OpenAPI 的实际声明。 */
 export interface SceneRuntimePublishedFragment {
@@ -649,7 +650,12 @@ const toSceneObject = (
           : undefined),
     )
     .find((item) => item !== undefined)
-  const metadata = getRecord(content.metadata) ?? getRecord(target.metadata)
+  let metadata = getRecord(content.metadata) ?? getRecord(target.metadata)
+  if (type === 'model' && !readModelCollision(metadata)) {
+    // 旧导出可能将碰撞字段保存在实例正文而非元数据。这一层只补齐读取值，原有数据仍按原包保全。
+    const collision = readModelCollision(content) ?? readModelCollision(target)
+    if (collision) metadata = { ...metadata, modelCollision: collision }
+  }
   const style = getRecord(content.style) ?? getRecord(target.style)
   /** 三维功能组件的领域配置保存在 contentJson.effect 中，兼容旧快照中的直接 effect 字段。 */
   const effect = getRecord(content.effect) ?? getRecord(target.effect)

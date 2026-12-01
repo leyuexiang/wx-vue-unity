@@ -34,6 +34,7 @@ function editedContent(original: unknown, next: JsonRecord) {
 }
 
 const dependencyMetadataKeys = ['dataConfig', 'statusList', 'interactiveEvent', 'deviceId', 'deviceBinding'] as const
+const instanceMetadataKeys = ['pickable', 'modelCollision'] as const
 
 /** 更新实例正文的已编辑字段，清除已迁移到依赖包的同名旧镜像。 */
 export function mergeEditedTarget(
@@ -53,11 +54,12 @@ export function mergeEditedTarget(
     else result.layerKey = layer
   }
 
-  const pickable = fields.has('pickable')
+  // 实例配置仍在三维正文中，按变更字段写回，保留其余旧版扩展数据。
+  const instanceKeys = instanceMetadataKeys.filter(key => fields.has(key))
   const legacyKeys = dependencyMetadataKeys.filter((key) =>
     fields.has(key) || (key === 'deviceBinding' && fields.has('deviceId')) ||
     (key === 'deviceId' && fields.has('deviceBinding')))
-  if (!pickable && !legacyKeys.length) return result
+  if (!instanceKeys.length && !legacyKeys.length) return result
   const content = readContent(original.contentJson)
   if (original.contentJson != null && !content) throw new Error('实例扩展正文无法解析，不能覆盖原始配置')
   const originalMetadata = isRecord(content?.metadata) ? content.metadata : undefined
@@ -67,17 +69,20 @@ export function mergeEditedTarget(
   }
   const generatedContent = readContent(generated.contentJson)
   const generatedMetadata = isRecord(generatedContent?.metadata) ? generatedContent.metadata : {}
-  const patch = (metadata: JsonRecord, writePickable: boolean) => {
+  const patch = (metadata: JsonRecord, writeInstanceFields: boolean) => {
     const next = { ...metadata }
     for (const key of legacyKeys) delete next[key]
-    if (pickable && writePickable) {
-      if (typeof generatedMetadata.pickable === 'boolean') next.pickable = generatedMetadata.pickable
-      else delete next.pickable
+    if (writeInstanceFields) {
+      for (const key of instanceKeys) {
+        const value = generatedMetadata[key]
+        if (key === 'pickable' ? typeof value === 'boolean' : isRecord(value)) next[key] = value
+        else delete next[key]
+      }
     }
     return next
   }
   if (rootMetadata) result.metadata = patch(rootMetadata, !originalMetadata)
-  if (originalMetadata || (pickable && !rootMetadata)) {
+  if (originalMetadata || (instanceKeys.length && !rootMetadata)) {
     result.contentJson = editedContent(original.contentJson, { ...content, metadata: patch(originalMetadata ?? {}, true) })
   }
   return result

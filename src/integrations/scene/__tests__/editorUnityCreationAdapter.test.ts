@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { reactive } from 'vue'
 import { DRAG_MODEL_ENUM, MODEL_ENUM } from '@/enums'
 import { geometryDataList } from '@/config/leftDragDataList'
-import { createSceneDefinition, createViewportHost, createUpdateObjectTransformCommand, type ViewportHost } from '@/scene-platform'
+import { createSceneDefinition, createViewportHost, createUpdateObjectExtensionsCommand, createUpdateObjectTransformCommand, type ViewportHost } from '@/scene-platform'
 import type { SceneDefinition as UnityScene } from '@/scene-core'
 import type { FileModel } from '@/types/threeScene'
 import { UnityEditorSceneRuntime } from '@/unity-runtime/runtime/UnityEditorSceneRuntime'
@@ -63,6 +63,32 @@ const setup = async (type: 'local3d' | 'gis' = 'local3d', mode: 'cloud' | 'webgp
 }
 
 describe('画布模型拖拽入口', () => {
+  it.each(['webgpu', 'cloud'] as const)('%s 以碰撞盒创建模型，并同步碰撞切换和撤销', async mode => {
+    const { host, unity, create } = await setup('local3d', mode)
+    setActiveSceneViewportHost(host)
+    const id = (await create())!
+    const commandBus = host.getCommandBus()
+    const config = { enabled: true, type: 'mesh' }
+    expect(unity.loadScene.mock.lastCall?.[0].objects[0]?.properties.modelCollision).toEqual({ enabled: true, type: 'box' })
+
+    // 使用基础面板同一事务入口，检查已有实例的更新不会通过重载整场景补偿。
+    unity.loadScene.mockClear()
+    expect(await runConfirmedEditorCommand(host, 'execute', createUpdateObjectExtensionsCommand(id, {
+      metadata: { modelCollision: config },
+    }), () => true)).toBe(true)
+    const expectCollision = (expected: { enabled: boolean; type: string }) => {
+      expect(unity.updateObject).toHaveBeenLastCalledWith(expect.objectContaining({ instanceId: id,
+        properties: expect.objectContaining({ modelCollision: expected }),
+      }), undefined)
+    }
+    expectCollision(config)
+    expect(await dispatchEditorHistory('undo', { commandBus, onError: (error) => { throw error } })).toBe(true)
+    expectCollision({ enabled: true, type: 'box' })
+    expect(await dispatchEditorHistory('redo', { commandBus, onError: (error) => { throw error } })).toBe(true)
+    expectCollision(config)
+    expect(unity.loadScene).not.toHaveBeenCalled()
+  })
+
   it('Web 命令与四包读取完整草稿，投影不查询播放器中已卸载的模型表现', async () => {
     setActivePinia(createPinia())
     const { host, unity, create } = await setup()

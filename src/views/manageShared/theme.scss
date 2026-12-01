@@ -719,8 +719,7 @@ html[data-manage-theme='dark'] .manage-header__menu .el-menu-item.is-active {
   box-shadow: none;
 }
 html[data-manage-theme='dark'] .manage-header__menu .el-menu-item.is-active .manage-sidebar-icon {
-  /* 深色资源中的非模型图标是白色 SVG，筛选为主色以维持任一入口的选中一致性。 */
-
+  /* 暗色侧栏图标在选中时统一使用强调色。 */
   /* 组合滤镜由浏览器按标准 CSS 语法执行；规则层已跳过 css-tree 无法解析的滤镜值。 */
   filter: brightness(0) saturate(100%) invert(57%) sepia(13%) saturate(1807%) hue-rotate(121deg)
     brightness(85%) contrast(84%);
@@ -739,6 +738,10 @@ html[data-manage-theme='dark'] .manage-header__menu .el-menu-item.is-active .man
 }
 .manage-sidebar-icon--model {
   background-image: var(--manage-sidebar-model-icon);
+}
+html[data-manage-theme='dark'] .manage-header__menu .el-menu-item:not(.is-active) .manage-sidebar-icon--model {
+  /* 图片管理的图标资源使用六成白色，模型图标在未选中时沿用相同透明度。 */
+  opacity: 0.6;
 }
 .manage-sidebar-icon--icon {
   background-image: var(--manage-sidebar-icon-icon);

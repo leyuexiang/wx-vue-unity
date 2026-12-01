@@ -19,7 +19,9 @@ pnpm install
 pnpm dev
 ```
 
-使用示例配置时访问 `http://localhost:18065/dts/`（端口由 `VITE_DEV_SERVER_PORT` 配置），首页进入场景管理。独立模式登录表单支持运营端与租户端直接切换，认证成功后展示所选平台的内容，刷新保持该平台；登录、用户资料与退出共用 `VITE_DIM3D_SERVER_URL`；当前默认复用参考项目服务器。真实登录、场景与资源列表依赖业务后端；二维阶段无需启动 Unity。生产配置使用 `.env.production.local`，产物在 `dist/web-unity`，服务器须将 `/dts/` 映射到前端产物，并为 `/dts/sceneManage` 等页面提供路由回退；旧 `/threeWeb/` 地址需在部署时同步切换。
+使用示例配置时，访问终端显示的加密开发地址 `https://localhost:8443/threeWeb/sceneManage`。Windows 上会按需准备项目证书，局域网客户端的证书信任步骤见[网页渲染使用说明](docs/双端Unity渲染使用说明.md)。`pnpm dev` 同时提供热更新和播放器网关，登录后即可从场景列表打开固定发布预览。
+
+生产配置使用 `.env.production.local`，产物在 `dist/web-unity`。部署站点为页面地址提供路由回退，并通过同一加密入口转发场景业务、固定发布和播放器请求。148 的构建配置与代理要求见[发布说明](docs/双端Unity渲染使用说明.md#6-148-共享测试站点的前端发布构建)。
 
 ```powershell
 pnpm type-check

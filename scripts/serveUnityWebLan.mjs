@@ -1,76 +1,27 @@
-import { fork } from 'node:child_process'
 import { once } from 'node:events'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build, loadEnv, preview } from 'vite'
+import { createUnityWebSameOrigin } from '../server/unityWebSameOrigin.ts'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 process.chdir(root)
 const [originArgument, keyPath, certPath] = process.argv.slice(2)
 const origin = new URL(originArgument)
 const https = { key: readFileSync(keyPath), cert: readFileSync(certPath) }
-const env = loadEnv('development', root, 'VITE_')
-const backend = new URL(env.VITE_DIM3D_SERVER_URL)
+// 独立构建入口与开发入口读取相同的物联网转发地址。
+const env = loadEnv('development', root, ['VITE_', 'UNITY_WEB_DEV_IOT_ADMIN_URL'])
 const base = env.VITE_BASE_URL || '/dts/'
+const sameOrigin = createUnityWebSameOrigin(root, origin, base, env)
 
 // 浏览器从加密入口同源访问业务、对象存储和 Unity 资源。源站地址仅用于服务端转发。
-Object.assign(process.env, {
-  VITE_DIM3D_SERVER_URL: '',
-  VITE_DIM3D_AMM_SERVER_URL: '',
-  VITE_UNITY_RESOURCE_API_ORIGIN: origin.origin,
-  VITE_UNITY_PUBLICATION_API_ORIGIN: origin.origin,
-  VITE_UNITY_WEB_BOOTSTRAP_URL: './unity-runtime/bootstrap',
-  VITE_GIS_SOURCE_URL: '/gis-source',
-})
-
-const proxies = {
-  '^/(?:admin-api|api)(?:/|[?]|$)': { target: backend.origin, changeOrigin: true },
-  '^/dimensions/ws(?:/|[?]|$)': { target: backend.origin, changeOrigin: true, ws: true },
-}
-
-// 固定子路径只允许转发到环境中配置的上游，路径匹配后保留其余路径和查询参数。
-function mapPrefix(prefix, target, rewrite) {
-  proxies[prefix] = { target, changeOrigin: true, rewrite }
-}
-
-if (env.VITE_DIM3D_AMM_SERVER_URL) mapPrefix('/amm/', env.VITE_DIM3D_AMM_SERVER_URL)
-if (env.VITE_DATA_MIDDLEWARE_URL && env.VITE_DATA_MIDDLEWARE_PREFIX) {
-  const prefix = env.VITE_DATA_MIDDLEWARE_PREFIX.replace(/\/$/, '')
-  mapPrefix(`${prefix}/`, env.VITE_DATA_MIDDLEWARE_URL, url => url.slice(prefix.length))
-}
-const gis = new URL(env.VITE_GIS_SOURCE_URL || '/gis-source', backend)
-mapPrefix('/gis-source/', gis.origin, url => gis.pathname.replace(/\/$/, '') + url.slice('/gis-source'.length))
-
-// 加密页面使用同源的加密信令连接，服务器继续连接原来的信令服务。
-if (env.VITE_UNITY_CLOUD_SIGNAL_URL) {
-  const signal = new URL(env.VITE_UNITY_CLOUD_SIGNAL_URL)
-  const prefix = '/unity-cloud-signal'
-  process.env.VITE_UNITY_CLOUD_SIGNAL_URL = `wss://${origin.host}${prefix}${signal.search}`
-  proxies[`^${prefix}(?:[?]|$)`] = {
-    target: signal.origin, changeOrigin: true, ws: true,
-    rewrite: url => signal.pathname + url.slice(prefix.length),
-  }
-}
+Object.assign(process.env, sameOrigin.clientEnv)
 
 /** 网关先绑定空闲的环回端口，网页服务随后开放。两者共用生命周期。 */
 async function serve(output) {
-  const gateway = fork(path.join(root, 'server', 'unityWebDevGateway.ts'), [], {
-    execArgv: ['--experimental-strip-types'], windowsHide: true,
-    env: {
-      ...process.env,
-      UNITY_WEB_DEV_BACKEND: backend.origin,
-      UNITY_WEB_DEV_PORT: '0',
-      UNITY_WEB_DEV_API_MODE: env.VITE_DIM3D_API_MODE === 'admin' ? 'admin' : 'reference',
-      UNITY_WEB_DEV_PAGE_ORIGIN: origin.origin,
-      UNITY_WEB_DEV_PUBLIC_ORIGIN: origin.origin,
-    },
-  })
-
+  const { gateway, port } = await sameOrigin.startGateway()
   try {
-    const [gatewayPort] = await once(gateway, 'message', { signal: AbortSignal.timeout(10000) })
-    const gatewayTarget = `http://127.0.0.1:${gatewayPort}`
-    const runtimePrefix = `${base}unity-runtime`
     // 配置和构建文件按应用根路径转发。启动接口返回的资源与业务会话地址位于站点根路径。
     const { httpServer } = await preview({
       configFile: false, base, build: { outDir: output },
@@ -80,12 +31,7 @@ async function serve(output) {
           'Cross-Origin-Opener-Policy': 'same-origin',
           'Cross-Origin-Embedder-Policy': 'credentialless',
         },
-        proxy: {
-          [`${runtimePrefix}/`]: { target: gatewayTarget, rewrite: url => url.slice(runtimePrefix.length) },
-          '^/(?:art|session)/': gatewayTarget,
-          '^/admin-api/dim3d/resources/[1-9]\\d{0,18}/(?:current|file)(?:[?]|$)': gatewayTarget,
-          ...proxies,
-        },
+        proxy: sameOrigin.proxy(port),
       },
     })
     const upgraded = new Set()

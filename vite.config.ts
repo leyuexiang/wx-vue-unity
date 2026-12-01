@@ -11,6 +11,7 @@ import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 import Icons from 'unplugin-icons/vite'
 import IconsResolver from 'unplugin-icons/resolver'
 import { createMediaMiddleware } from './server/mediaMiddleware'
+import { createUnityWebSameOrigin, readUnityWebDevTls, readUnityWebOrigin } from './server/unityWebSameOrigin'
 
 /** 复用来源的大模块预筛选修复，避免代码编辑器的工作线程转换触发正则栈溢出。 */
 const boundedImportMetaFilter = (): Plugin => ({
@@ -25,10 +26,15 @@ const boundedImportMetaFilter = (): Plugin => ({
 })
 
 /** 只接入页面、二维组件和媒体构建能力；云渲染使用独立传输层，不安装浏览器三维插件。 */
-export default defineConfig(({ mode, command }) => {
-  const env = loadEnv(mode, process.cwd(), ['VITE_', 'UNITY_WEB_LAN_REDIRECT_ORIGIN'])
+export default defineConfig(({ mode, command, isPreview }) => {
+  const root = process.cwd()
+  const env = loadEnv(mode, root, ['VITE_', 'UNITY_WEB_DEV_', 'UNITY_WEB_LAN_REDIRECT_ORIGIN'])
   const base = env.VITE_BASE_URL || '/dts/'
-  const lanRedirect = command === 'serve' && env.UNITY_WEB_LAN_REDIRECT_ORIGIN
+  const devOrigin = command === 'serve' && !isPreview && env.UNITY_WEB_DEV_ORIGIN
+    ? readUnityWebOrigin(env.UNITY_WEB_DEV_ORIGIN, 'UNITY_WEB_DEV_ORIGIN') : undefined
+  const sameOrigin = devOrigin && createUnityWebSameOrigin(root, devOrigin, base, env)
+  const devTls = devOrigin && readUnityWebDevTls(root, devOrigin, env)
+  const lanRedirect = command === 'serve' && !devOrigin && env.UNITY_WEB_LAN_REDIRECT_ORIGIN
     ? new URL(env.UNITY_WEB_LAN_REDIRECT_ORIGIN) : undefined
   if (lanRedirect && (lanRedirect.protocol !== 'https:' || lanRedirect.pathname !== '/' ||
     lanRedirect.username || lanRedirect.password || lanRedirect.search || lanRedirect.hash)) {
@@ -52,7 +58,26 @@ export default defineConfig(({ mode, command }) => {
   return {
   // 未提供部署配置时也使用 /dts/，确保默认构建与开发入口、静态资源路径一致。
   base,
+  // Vite 仅向加密开发页注入同源配置，部署构建继续读取自己的公开环境变量。
+  define: sameOrigin ? Object.fromEntries(Object.entries(sameOrigin.clientEnv)
+    .map(([name, value]) => [`import.meta.env.${name}`, JSON.stringify(value)])) : undefined,
   plugins: [vue(), vueJsx(), tailwindcss(), boundedImportMetaFilter(),
+    ...(sameOrigin ? [{ name: 'unity-web-same-origin', async configureServer(server) {
+      // Vite 在此钩子结束后安装代理和开始监听，页面首访即可连到自动启动的网关。
+      const { gateway, port } = await sameOrigin.startGateway()
+      server.config.server.proxy = sameOrigin.proxy(port)
+      const onGatewayFailure = () => {
+        server.config.logger.error('网页渲染网关提前退出，请重新启动开发服务')
+        process.exitCode = 1
+        void server.close()
+      }
+      gateway.once('error', onGatewayFailure).once('exit', onGatewayFailure)
+      server.httpServer?.once('close', () => {
+        // 配置热重启及服务关闭时回收本次的环回网关，不影响其他独立进程。
+        gateway.off('exit', onGatewayFailure)
+        if (gateway.connected) gateway.disconnect()
+      })
+    } } satisfies Plugin] : []),
     ...(lanRedirect ? [{ name: 'redirect-lan-page-to-https', configureServer(server) {
       // 已收藏的局域网网页入口直接跳到同一主机的加密站点。接口请求和本机地址继续由开发服务处理。
       const basePath = new URL(base, 'http://localhost').pathname
@@ -105,9 +130,10 @@ export default defineConfig(({ mode, command }) => {
   },
   optimizeDeps: { include: ['element-plus', 'element-plus/es', 'lodash-es', ...componentStyles] },
   server: {
-    host: '0.0.0.0',
-    // 本机联调使用资源服务已允许的页面来源，端口可由部署环境显式指定。
-    port: Number(env.VITE_DEV_SERVER_PORT || 5180),
+    host: devOrigin?.hostname || '0.0.0.0',
+    // 加密开发的端口与证书绑定的来源一致，普通开发入口继续从独立端口配置读取。
+    port: devOrigin ? Number(devOrigin.port || 443) : Number(env.VITE_DEV_SERVER_PORT || 5180),
+    https: devTls,
     strictPort: true,
     headers: {
       'Cache-Control': 'no-store',
@@ -116,7 +142,7 @@ export default defineConfig(({ mode, command }) => {
       'Cross-Origin-Embedder-Policy': 'credentialless',
     },
     // 保留来源业务请求契约，只有配置了目标地址才创建代理，避免空地址导致启动失败。
-    proxy: {
+    proxy: sameOrigin ? undefined : {
       ...unityRuntimeProxy,
       // 同源部署时业务与独立鉴权均走 /api；配置为空时由部署网关负责转发。
       ...(env.VITE_DIM3D_SERVER_URL ? { '/api': { target: env.VITE_DIM3D_SERVER_URL, changeOrigin: true } } : {}),

@@ -39,6 +39,29 @@
             @update:model-value="commitPickable(Boolean($event))"
           />
         </ScenePropertyRow>
+        <!-- 碰撞只针对资源模型，内置几何体使用已有的原生形状。关闭时保留类型，便于重新启用。 -->
+        <template v-if="object.type === 'model'">
+          <ScenePropertyRow label="启用碰撞">
+            <ScenePropertySwitch
+              :model-value="modelCollision.enabled"
+              :disabled="!canEdit"
+              aria-label="启用碰撞"
+              @update:model-value="commitModelCollision(Boolean($event), modelCollision.type)"
+            />
+            <span v-if="!configuredModelCollision" class="scene-object-base-panel__collision-default">资源默认</span>
+          </ScenePropertyRow>
+          <ScenePropertyRow v-if="modelCollision.enabled" label="碰撞类型" control-fill>
+            <ScenePropertyRadioGroup
+              :model-value="modelCollision.type"
+              :disabled="!canEdit"
+              aria-label="碰撞类型"
+              @update:model-value="commitModelCollision(true, $event)"
+            >
+              <el-radio value="box">碰撞盒</el-radio>
+              <el-radio value="mesh">网格碰撞</el-radio>
+            </ScenePropertyRadioGroup>
+          </ScenePropertyRow>
+        </template>
         <ScenePropertyRow label="设备编号" control-fill>
           <ScenePropertyInput
             v-model.trim="draft.deviceId"
@@ -222,7 +245,8 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Lock, Unlock } from '@element-plus/icons-vue'
-import { editorSceneOperation, subscribeEditorSceneBeforeOperation } from '@/integrations/scene/editorSceneOperationGate'
+import { beginEditorSceneOperation, editorSceneOperation, subscribeEditorSceneBeforeOperation } from '@/integrations/scene/editorSceneOperationGate'
+import { runConfirmedEditorCommand } from '@/integrations/scene/editorSceneCommandTransaction'
 import type { CommandBus, FirstPersonConfig, SceneObject, SceneStore, SceneTransform } from '@/scene-platform'
 import { SCENE_FIRST_PERSON_PREVIEW_EVENT } from '@/integrations/scene/sceneFirstPersonAction'
 import { getActiveSceneViewportHost } from '@/integrations/scene/editorScenePlatformHost'
@@ -235,8 +259,10 @@ import {
 } from '@/scene-platform'
 import ScenePropertyInput from '../../PropertyControls/ScenePropertyInput/index.vue'
 import ScenePropertyNumberInput from '../../PropertyControls/ScenePropertyNumberInput/index.vue'
+import ScenePropertyRadioGroup from '../../PropertyControls/ScenePropertyRadioGroup/index.vue'
 import ScenePropertyRow from '../../PropertyControls/ScenePropertyRow/index.vue'
 import ScenePropertySwitch from '../../PropertyControls/ScenePropertySwitch/index.vue'
+import { readModelCollision, type ModelCollisionConfig } from '@/scene-platform/core/modelCollision'
 
 defineOptions({ name: 'SceneObjectBasePanel' })
 
@@ -284,6 +310,11 @@ const isEffectivelyLocked = computed(() =>
   Boolean(props.store && props.objectId && props.store.isObjectEffectivelyLocked(props.objectId)),
 )
 const canEdit = computed(() => Boolean(object.value && props.commandBus && !isEffectivelyLocked.value && !editorSceneOperation.value))
+// 旧模型没有实例碰撞配置时保持资源原样，第一次启用时才写入默认碰撞盒。
+const configuredModelCollision = computed(() => readModelCollision(object.value?.metadata))
+const modelCollision = computed<ModelCollisionConfig>(() =>
+  configuredModelCollision.value ?? { enabled: false, type: 'box' },
+)
 
 // 数值范围与播放器协议一致；角色高度变化时同步更新眼高与胶囊半径上限。
 const firstPersonNumbers = computed(() => {
@@ -402,6 +433,28 @@ const commitPickable = (pickable: boolean) => {
   commitExtension({ pickable })
 }
 
+/** 开关与类型共用实例扩展命令，撤销、重做与四包保存均恢复完整碰撞配置。 */
+const commitModelCollision = async (enabled: boolean, type: unknown) => {
+  const target = object.value
+  const host = getActiveSceneViewportHost()
+  if (!canEdit.value || target?.type !== 'model' || !host || host.getStore() !== props.store ||
+    (type !== 'box' && type !== 'mesh')) return
+  const current = modelCollision.value
+  if (current.enabled === enabled && current.type === type) return
+  let release: (() => void) | undefined
+  try {
+    // 播放器拒绝不支持的网格时回滚配置和历史，避免将无法重新加载的设置写入场景。
+    release = beginEditorSceneOperation('modelCollisionEdit')
+    await runConfirmedEditorCommand(host, 'execute', createUpdateObjectExtensionsCommand(target.id, {
+      metadata: { modelCollision: { enabled, type } },
+    }), () => getActiveSceneViewportHost() === host)
+  } catch (error) {
+    reportCommandFailure(error)
+  } finally {
+    release?.()
+  }
+}
+
 const commitDeviceId = () => {
   if (!draft.value) return
   const current = object.value
@@ -489,5 +542,11 @@ const commitAxis = (
 
 .scene-object-base-panel__lock-tip {
   margin-bottom: 8px;
+}
+
+/* 旧实例未覆盖资源碰撞时，在开关旁说明其状态仍来自资产。 */
+.scene-object-base-panel__collision-default {
+  margin-inline-start: 8px;
+  font-size: 12px;
 }
 </style>

@@ -26,7 +26,8 @@
           {{ statusLabel }}
         </span>
         <div ref="modelBoxRef" class="model-preview-dialog__canvas" />
-        <div v-if="loading || errorMessage" class="model-preview-dialog__loading" :role="errorMessage ? 'alert' : 'status'">
+        <!-- 播放器清空启动文案后移除整个提示层，业务等待期间仍可单独显示错误和重试。 -->
+        <div v-if="(loading && loadingMessage) || errorMessage" class="model-preview-dialog__loading" :role="errorMessage ? 'alert' : 'status'">
           <span>{{ errorMessage || loadingMessage }}</span>
           <el-button v-if="errorMessage" size="small" @click="retryPreview">重新加载</el-button>
         </div>
@@ -165,6 +166,8 @@ const handleDialogOpened = async () => {
   opened = true
   const currentGeneration = ++generation
   renderError.value = ''
+  // 重开和重试都重新显示构建前的提示，避免沿用上一次启动结束后的空文案。
+  loadingMessage.value = '正在准备网页播放器'
   loading.value = true
   const scene = new RenderScene(modelBoxRef.value, (message) => {
     if (renderer === scene && props.visible) loadingMessage.value = message

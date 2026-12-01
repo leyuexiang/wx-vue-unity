@@ -19,6 +19,10 @@ type Bootstrap = {
   business: { projectName: string; apiBaseUrl: string; userId: string; allowedApiOrigins: string[] }
 }
 type UnityMessage = CustomEvent<{ canvas: HTMLCanvasElement; target: string; message: string }>
+type WebUnityTransportOptions = {
+  /** 构建完成后清除进度文案，并将后续业务启动状态留在内部处理。 */
+  hideBusinessStartupStatus?: boolean
+}
 
 declare global {
   interface Window {
@@ -59,7 +63,12 @@ export class WebUnityTransport implements UnityTransport {
   private readonly pending = new Map<string, { resolve: (value: UnityResponseEnvelope<unknown>) => void; reject: (error: Error) => void; timer: number }>()
   private readonly subscribers = new Map<string, Set<(event: UnityEventEnvelope<unknown>) => void>>()
 
-  constructor(private readonly container: HTMLElement, private readonly bootstrapUrl: string, private readonly onStatus?: (message: string) => void) {
+  constructor(
+    private readonly container: HTMLElement,
+    private readonly bootstrapUrl: string,
+    private readonly onStatus?: (message: string) => void,
+    private readonly options: WebUnityTransportOptions = {},
+  ) {
     this.canvas = document.createElement('canvas') as UnityCanvas
     // Unity WebGPU resolves its canvas with document.querySelector(`#${canvas.id}`).
     this.canvas.id = `unity-web-canvas-${++nextCanvasId}`
@@ -148,7 +157,10 @@ export class WebUnityTransport implements UnityTransport {
       ...(bootstrap.build.threadsRequired ? { mainScriptUrlOrBlob: frameworkUrl } : {}),
       codeUrl: bootstrap.build.codeUrl,
       streamingAssetsUrl: bootstrap.build.streamingAssetsUrl,
-    }, (progress) => this.onStatus?.(`加载 Unity Web 构建 ${Math.round(progress * 100)}%`))
+    }, (progress) => {
+      // 播放器创建完成或关闭后忽略迟到的进度，避免重新显示已清除的加载提示。
+      if (!this.closed && !this.player) this.onStatus?.(`加载 Unity Web 构建 ${Math.round(progress * 100)}%`)
+    })
     this.loadingPlayer = loadingPlayer
     const player = await withTimeout(loadingPlayer, 'Unity Web 构建加载', 180000)
     if (this.closed) throw new Error('Unity Web 页面已关闭')
@@ -157,6 +169,9 @@ export class WebUnityTransport implements UnityTransport {
   }
 
   private async startBusiness(bootstrap: Bootstrap): Promise<void> {
+    // 进入此阶段时播放器已创建。预览此时清空构建提示，业务通道仍按原流程等待就绪或报错。
+    const showStartupStatus = !this.options.hideBusinessStartupStatus
+    if (!showStartupStatus) this.onStatus?.('')
     const api = await withTimeout(new Promise<StartupApi>((resolve, reject) => {
       if (this.canvas.jtyfArtStartup) { resolve(this.canvas.jtyfArtStartup); return }
       const cleanup = () => {
@@ -174,7 +189,7 @@ export class WebUnityTransport implements UnityTransport {
     }), 'Unity Web 资源启动桥', 30000)
     if (this.closed) throw new Error('Unity Web 页面已关闭')
     const sessionId = api.getStatus().sessionId
-    this.onStatus?.('准备 Unity Web 资源与业务')
+    if (showStartupStatus) this.onStatus?.('准备 Unity Web 资源与业务')
     api.submit({ schemaVersion: 1, sessionId, descriptorBase64: bootstrap.art.descriptorBase64,
       descriptorSha256: bootstrap.art.descriptorSha256, releaseBaseUrl: bootstrap.art.releaseBaseUrl,
       policy: 'RequireTarget' }, { projectId: bootstrap.art.projectId, allowedOrigins: bootstrap.art.allowedOrigins })
@@ -187,7 +202,7 @@ export class WebUnityTransport implements UnityTransport {
         if (status === 'business-ready' && this.canvas.jtyfBusinessChannelTarget) { cleanup(); resolve() }
         else if (status.includes('failed') || status.includes('rejected') || status === 'session-closed') {
           cleanup(); reject(new Error(`Unity Web 启动失败：${status}`))
-        } else this.onStatus?.(`Unity Web 启动：${status}`)
+        } else if (showStartupStatus) this.onStatus?.(`Unity Web 启动：${status}`)
       }
       const cleanup = () => {
         this.canvas.removeEventListener('jtyf-art-startup-status', inspect)

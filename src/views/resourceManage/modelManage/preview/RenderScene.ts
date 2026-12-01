@@ -17,9 +17,10 @@ export default class RenderScene {
   private requestVersion = 0
 
   constructor(private readonly container: HTMLElement, private readonly onStatus: (message: string) => void) {
+    // 播放器启动后隐藏内部初始化状态，模型真正开始加载时再显示模型进度。
     this.transport = new WebUnityTransport(container, unityRenderConfig.webgpu.bootstrapUrl, (message) => {
       if (!this.disposed) this.onStatus(message)
-    })
+    }, { hideBusinessStartupStatus: true })
     this.runtime = new JsonRpcUnityCloudRuntime(this.transport)
   }
 

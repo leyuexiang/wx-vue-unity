@@ -145,7 +145,9 @@ describe('旧三维档案的显式字段合并', () => {
       store, commandBus, objectId: 'editable', name: '  改名后  ',
     })).toMatchObject({ status: 'applied', name: '改名后' })
     commandBus.execute(createUpdateObjectVisibilityCommand('editable', false))
-    commandBus.execute(createUpdateObjectExtensionsCommand('editable', { metadata: { pickable: false, deviceId: 'new-device' } }))
+    // 模型碰撞留在实例正文，关闭时仍须保存选择过的类型，以便重开后再次启用。
+    const modelCollision = { enabled: false, type: 'mesh' }
+    commandBus.execute(createUpdateObjectExtensionsCommand('editable', { metadata: { pickable: false, deviceId: 'new-device', modelCollision } }))
     setEditorSceneObjectDataConfig({ store, commandBus, objectId: 'editable', dataConfig: data('新值') })
     setEditorSceneObjectInteractiveEventList({ store, commandBus, objectId: 'editable', eventList: [] })
     const body = await save()
@@ -153,7 +155,7 @@ describe('旧三维档案的显式字段合并', () => {
     const target = savedThreeD.components.find((entry: { instanceId: string }) => entry.instanceId === 'editable')
     expect(target).toMatchObject({ name: '改名后', visible: false, layerKey: 'target', vendorTarget: '保留' })
     expect(JSON.parse(target.contentJson)).toEqual({
-      vendorContent: { keep: true }, metadata: { pickable: false, vendorMetadata: 1 },
+      vendorContent: { keep: true }, metadata: { pickable: false, modelCollision, vendorMetadata: 1 },
     })
     expect(savedThreeD.components).toContainEqual(untouched)
     expect(savedThreeD.layers).toContainEqual(expect.objectContaining({
@@ -176,7 +178,7 @@ describe('旧三维档案的显式字段合并', () => {
     })
     expect(reopened.objects.find(object => object.id === 'editable')).toMatchObject({
       name: '改名后', layerId: 'target',
-      metadata: { pickable: false, vendorMetadata: 1, deviceId: 'new-device', dataConfig: { request: { config: { data: [{ value: '新值' }] } } } },
+      metadata: { pickable: false, modelCollision, vendorMetadata: 1, deviceId: 'new-device', dataConfig: { request: { config: { data: [{ value: '新值' }] } } } },
     })
     const saveTemplate = vi.fn(async (_body: SceneFourPackagePayload) => ({
       code: 200, data: { sceneId: '45', sceneKind: 'TEMPLATE' as const, saveScope: 'all' as const },

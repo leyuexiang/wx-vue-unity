@@ -106,4 +106,52 @@ describe('Unity native thread prerequisites', () => {
     await Promise.all([first, connection])
     expect(quit).toHaveBeenCalledOnce()
   })
+
+  it.each([
+    { hide: true, failure: false, expected: '' },
+    { hide: false, failure: false, expected: 'Unity Web 启动：preparing-native-manifest' },
+    { hide: true, failure: true, expected: '' },
+  ])('播放器构建完成后的启动提示与错误处理（隐藏 $hide，失败 $failure）', async ({ hide, failure, expected }) => {
+    vi.stubGlobal('crossOriginIsolated', true)
+    let status = 'preparing-native-manifest'
+    let reportProgress: ((progress: number) => void) | undefined
+    const onStatus = vi.fn()
+    const configureBusiness = vi.fn()
+    const canvas = Object.assign(new EventTarget(), {
+      style: {}, remove: vi.fn(), jtyfBusinessChannelTarget: '',
+      jtyfArtStartup: { getStatus: () => ({ sessionId: 'test', status }), submit: vi.fn(), configureBusiness, cancel: vi.fn() },
+    })
+    vi.stubGlobal('document', { ...document, createElement: (tag: string) => tag === 'canvas' ? canvas : { remove: vi.fn() } })
+    vi.stubGlobal('window', { ...window, setTimeout, clearTimeout, createUnityInstance: async (
+      _canvas: HTMLCanvasElement, _config: object, progress?: (value: number) => void,
+    ) => {
+      reportProgress = progress
+      progress?.(1)
+      return { SendMessage: vi.fn(), Quit: vi.fn().mockResolvedValue(undefined) }
+    } })
+    appendLoader.mockImplementation((script) => { script.onload?.(new Event('load')) })
+    const transport = new WebUnityTransport({ append: appendPlayer } as unknown as HTMLElement, '/bootstrap', onStatus,
+      { hideBusinessStartupStatus: hide })
+    const connection = transport.connect()
+    // 保留早期拒绝处理，在断言失败时也能清理尚未结束的连接。
+    void connection.catch(() => undefined)
+
+    try {
+      await vi.waitFor(() => expect(configureBusiness).toHaveBeenCalledOnce())
+      expect(onStatus).toHaveBeenCalledWith('加载 Unity Web 构建 100%')
+      expect(onStatus).toHaveBeenLastCalledWith(expected)
+      // 处理迟到的构建回调和仍在等待的业务状态，两者都不能恢复已隐藏的启动文案。
+      reportProgress?.(1)
+      canvas.dispatchEvent(new Event('jtyf-art-startup-status'))
+      if (hide) expect(onStatus).toHaveBeenLastCalledWith('')
+
+      status = failure ? 'native-manifest-failed' : 'business-ready'
+      if (!failure) canvas.jtyfBusinessChannelTarget = 'BusinessChannel'
+      canvas.dispatchEvent(new Event('jtyf-art-startup-status'))
+      if (failure) await expect(connection).rejects.toThrow('Unity Web 启动失败：native-manifest-failed')
+      else await expect(connection).resolves.toBeUndefined()
+    } finally {
+      await transport.disconnect()
+    }
+  })
 })

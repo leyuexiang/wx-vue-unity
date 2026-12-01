@@ -29,7 +29,13 @@
     </div>
 
     <div class="image-preview-dialog__content">
-      <div class="image-preview-dialog__stage">
+      <!-- 只在展示区拦截右键菜单、拖拽和复制，避免影响弹窗其他内容的常规操作。 -->
+      <div
+        class="image-preview-dialog__stage"
+        @contextmenu.prevent
+        @dragstart.prevent
+        @copy.prevent
+      >
         <span class="image-preview-dialog__status" :class="statusClass">
           <i class="image-preview-dialog__status-dot" aria-hidden="true" />
           {{ statusLabel }}
@@ -41,6 +47,7 @@
           class="image-preview-dialog__image"
           :src="path"
           :alt="previewImageAlt"
+          draggable="false"
           @error="handleImageError"
         />
         <span v-else class="image-preview-dialog__empty">图片预览不可用</span>
@@ -241,12 +248,19 @@ const handleImageError = () => {
   overflow: hidden;
   background: var(--manage-color-input, #fafafa);
   border-radius: 8px;
+
+  // 禁止从展示区框选图片，保留下方元信息的文本选择能力。
+  -webkit-user-select: none;
+  user-select: none;
 }
 .image-preview-dialog__image {
   display: block;
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
+
+  // 让指针命中展示区，避免浏览器对图片本身提供复制、另存和拖出入口。
+  pointer-events: none;
 }
 .image-preview-dialog__empty {
   font-family: 'Source Han Sans SC', 'Noto Sans SC', sans-serif;

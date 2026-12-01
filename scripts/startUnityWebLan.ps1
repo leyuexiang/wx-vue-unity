@@ -2,7 +2,8 @@
 #Requires -Version 7.0
 param(
     [Parameter(Mandatory)] [ipaddress] $Address,
-    [ValidateRange(1, 65535)] [int] $Port = 8443
+    [ValidateRange(1, 65535)] [int] $Port = 8443,
+    [switch] $CertificateOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -41,5 +42,7 @@ finally { $privateKey.Dispose() }
 
 Write-Output "客户端公开证书：$publicCertificate"
 Write-Output "证书指纹：$($certificate.Thumbprint)"
-& node (Join-Path $PSScriptRoot 'serveUnityWebLan.mjs') "https://${ip}:$Port" $keyPem $certPem
+# 开发服务器通过此分支补齐证书文件，继续由 pnpm dev 监听网页端口。
+if ($CertificateOnly) { exit 0 }
+& node --experimental-strip-types (Join-Path $PSScriptRoot 'serveUnityWebLan.mjs') "https://${ip}:$Port" $keyPem $certPem
 exit $LASTEXITCODE

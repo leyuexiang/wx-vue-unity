@@ -6,6 +6,7 @@ import type { SceneDefinition as EditorScene, SceneObject as EditorObject } from
 import { resolveSceneStreamingConfigForRuntime } from '@/scene-platform/core/sceneStreamingPolicy'
 import type { SceneDefinition as UnityScene, SceneObject as UnityObject, SceneTransform as UnityTransform } from '@/scene-core'
 import { projectInstanceDefinition } from '@/scene-core/model/instanceDefinition'
+import { readModelCollision } from '@/scene-platform/core/modelCollision'
 
 // 与播放器创建的原生网格对应。半高以网格原点为基准，单位为米。
 const unityPrimitives: Readonly<Record<string, { type: string; halfHeight: number } | undefined>> = {
@@ -116,6 +117,7 @@ export const projectObjectForUnity = (object: EditorObject, sceneId?: string): U
     throw new Error(`当前 Unity 渲染暂不支持几何体：${geometryName || object.name}`)
   }
   const pickable = object.metadata?.pickable
+  const modelCollision = object.type === 'model' ? readModelCollision(object.metadata) : undefined
   const deviceId = object.metadata?.deviceId
   const instanceDefinition = projectInstanceDefinition(object.metadata?.instanceDefinition, {
     instanceId: object.id, resourceId: getUnityModelAssetId(object), name: object.name, sceneId,
@@ -138,6 +140,8 @@ export const projectObjectForUnity = (object: EditorObject, sceneId?: string): U
       ...(primitiveType ? { primitiveType } : {}),
       ...(object.type === 'camera' && object.firstPerson ? { firstPerson: object.firstPerson } : {}),
       pickable: typeof pickable === 'boolean' ? pickable : true,
+      // 缺省时由播放器保留资产原生碰撞，完整对象更新也用缺省值恢复撤销基线。
+      ...(modelCollision ? { modelCollision } : {}),
       ...(typeof deviceId === 'string' ? { deviceId } : {}),
       ...(instanceDefinition === undefined ? {} : { instanceDefinition }),
     },

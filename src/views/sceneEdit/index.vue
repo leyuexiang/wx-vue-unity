@@ -740,9 +740,16 @@ const currentTransformMaterialUuid = computed(() => {
 const isPublish = computed(() => {
   return store.sceneIsPublish
 })
+
+/** 在编辑页统一取消浏览器菜单，覆盖二维画布、页内预览和挂到页面根部的弹层。
+ * 只取消默认行为，事件仍能到达结构树菜单及其他编辑器交互。
+ */
+const preventEditorContextMenu = (event: MouseEvent) => event.preventDefault()
+
 // 监听预览场景
 onMounted(async () => {
   document.body.classList.add('scene-edit-route-open')
+  document.addEventListener('contextmenu', preventEditorContextMenu, true)
   if (ENABLE_SCENE_LOCK) {
     window.addEventListener('beforeunload', releaseSceneLockBeforeUnload)
     window.addEventListener('pagehide', releaseSceneLockBeforeUnload)
@@ -1263,6 +1270,8 @@ onUnmounted(() => {
   releaseLostLease?.()
   editorPreviewGeneration += 1
   void stopSceneLockHeartbeat()
+  // 离开编辑页后立即恢复浏览器菜单，独立预览与管理页沿用自身的右键行为。
+  document.removeEventListener('contextmenu', preventEditorContextMenu, true)
   window.removeEventListener('beforeunload', releaseSceneLockBeforeUnload)
   window.removeEventListener('pagehide', releaseSceneLockBeforeUnload)
   document.body.classList.remove('scene-edit-route-open')

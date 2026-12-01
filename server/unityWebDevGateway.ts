@@ -1,4 +1,4 @@
-import { createServer as createHttpsServer } from 'node:https'
+import { createServer as createHttpsServer, request as httpsRequest } from 'node:https'
 import { createServer as createHttpServer, request as httpRequest } from 'node:http'
 import { createReadStream, readFileSync, statSync } from 'node:fs'
 import { randomUUID, createHash } from 'node:crypto'
@@ -13,6 +13,8 @@ const port = Number(process.env.UNITY_WEB_DEV_PORT || 5191)
 const pageOrigin = process.env.UNITY_WEB_DEV_PAGE_ORIGIN || 'http://localhost:5180'
 // 后端必须显式指定，防止联调时把当前会话令牌转发到另一套测试环境。
 const backend = new URL(required('UNITY_WEB_DEV_BACKEND'))
+// 播放器会话与资源请求沿用业务网关实际使用的连接协议。
+const backendRequest = backend.protocol === 'https:' ? httpsRequest : httpRequest
 // 默认使用本项目管理 API，旧参考部署可显式配置 reference。
 const adminApi = process.env.UNITY_WEB_DEV_API_MODE !== 'reference'
 // 源码目录与发布目录共用同一入口；所有默认文件位置均相对于服务文件所在项目解析。
@@ -223,7 +225,7 @@ function proxyBusiness(req: IncomingMessage, res: ServerResponse, pathname: stri
   }
   const target = new URL(`/${adminApi ? 'admin-api' : 'api'}${match[2]}`, backend)
   target.search = search
-  const upstream = httpRequest(target, {
+  const upstream = backendRequest(target, {
     method: req.method, headers: {
       ...req.headers, host: target.host, authorization: session.token, clientid: session.clientId,
       ...(session.tenantId ? { 'tenant-id': session.tenantId } : {}),
@@ -247,7 +249,7 @@ function proxyModelResource(req: IncomingMessage, res: ServerResponse, pathname:
   // 来源固定为已配置业务后端，资源编号和只读路由由调用入口匹配，调用方无法指定代理主机。
   const target = new URL(pathname, backend)
   target.search = search
-  const upstream = httpRequest(target, { method: 'GET', headers: {
+  const upstream = backendRequest(target, { method: 'GET', headers: {
     Authorization: authorization, 'tenant-id': tenant, Accept: 'application/json',
   }, timeout: 30000 }, response => {
     res.writeHead(response.statusCode || 502, response.headers)
@@ -308,8 +310,11 @@ const handleRequest = (req: IncomingMessage, res: ServerResponse) => {
 const server = publicOrigin ? createHttpServer(handleRequest) : createHttpsServer({
   key: readFileSync(required('UNITY_WEB_DEV_TLS_KEY')), cert: readFileSync(required('UNITY_WEB_DEV_TLS_CERT')),
 }, handleRequest)
-// 由局域网入口托管时，入口退出后同时释放仅供其使用的环回网关。
-if (process.connected) process.once('disconnect', () => server.close())
+// 由加密网页入口托管时，主进程退出后释放环回端口与仍在下载的文件连接。
+if (process.connected) process.once('disconnect', () => {
+  server.close()
+  server.closeAllConnections()
+})
 server.listen(port, host, () => {
   console.log(`Unity Web local gateway listening on ${origin}`)
   // 局域网入口为内部网关分配空闲端口，绑定成功后才开始对外接收请求。

@@ -2,7 +2,7 @@ import { computed, readonly, shallowRef } from 'vue'
 import { getActiveSceneViewportHost } from './editorScenePlatformHost'
 
 /** 编辑器内共享的短期操作门禁，避免异步创建、保存与整场景替换交叉读取不同快照。 */
-export type EditorSceneOperation = 'importJson' | 'template' | 'createObject' | 'save' | 'publish' | 'saveTemplate' | 'moveSceneNode' | 'deleteSceneNodes' | 'copySceneNodes' | 'history' | 'widgetEdit' | 'publicRequestEdit'
+export type EditorSceneOperation = 'importJson' | 'template' | 'createObject' | 'save' | 'publish' | 'saveTemplate' | 'moveSceneNode' | 'deleteSceneNodes' | 'copySceneNodes' | 'history' | 'widgetEdit' | 'publicRequestEdit' | 'modelCollisionEdit'
 const activeOperation = shallowRef<EditorSceneOperation | null>(null)
 const recovery = shallowRef<{ message: string; retry: () => Promise<boolean> } | null>(null)
 const lostLease = shallowRef<symbol | null>(null)

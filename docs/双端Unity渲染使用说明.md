@@ -72,7 +72,7 @@ VITE_UNITY_CLOUD_CLIENT_ID=
 VITE_UNITY_WEB_BOOTSTRAP_URL=./unity-runtime/bootstrap
 ```
 
-`VITE_UNITY_CLOUD_CLIENT_ID` 留空。改完环境文件后重新执行 `pnpm dev`。浏览器只打开 `http://localhost:5180`，不要用 `127.0.0.1` 或局域网 IP。用业务账号登录。
+`VITE_UNITY_CLOUD_CLIENT_ID` 留空。改完环境文件后重新执行 `pnpm dev`，打开终端显示的地址并使用业务账号登录。
 
 ### 0.2 打两个播放器
 
@@ -108,22 +108,22 @@ GIS 由 Unity 工程中的 Cesium for Unity 渲染，网页不安装 CesiumJS。
 
 ### 0.4 启动 WebGPU 并进入场景
 
-和云渲染一样，只改一次路径，以后双击启动。文件在网页工程里：
+1. 确认项目已配置网页播放器交付目录。默认从 `public/unity-web/` 读取播放器和启动描述。
+2. 在 `.env.development.local` 配置 `UNITY_WEB_DEV_ORIGIN=https://localhost:8443`。Windows 安装第七版命令行环境（PowerShell 7）后，开发服务器会按需补齐项目证书。使用自备证书时，同时配置 `UNITY_WEB_DEV_TLS_KEY` 和 `UNITY_WEB_DEV_TLS_CERT`。
+3. 运行 `pnpm dev`，打开终端显示的加密地址并登录。开发服务自动启动环回播放器网关，并用同源代理访问 `VITE_DIM3D_SERVER_URL` 配置的业务环境。
+4. 在场景列表打开固定发布预览，或进入普通三维、GIS 场景并选择「Unity WebGPU」。播放器就绪后即可操作。
 
-```text
-<网页工程>\scripts\启动WebGPU网关.bat
-```
-
-1. 确认 `public/unity-web/` 已放入完整交付文件。启动入口默认使用此项目相对路径。
-2. 回到资源管理器，双击 `启动WebGPU网关.bat`。窗口留着。它会先检查本机证书，再启动网关。出现 `Unity Web local gateway listening on https://localhost:5191` 后不要关。关掉窗口等于 WebGPU 入口断开。
-3. 浏览器打开 `http://localhost:18065/threeWeb/sceneManage`。未登录时按页面提示登录。对普通三维或 GIS 场景点「进入」，在「选择渲染方式」里点「Unity WebGPU」。
-4. 编辑页中间先显示加载百分比，再到「Unity 场景已就绪」。播放器读取当前前端项目的 `public/unity-web/player/`。
+连接器、设备绑定和接收记录使用 `UNITY_WEB_DEV_IOT_ADMIN_URL` 配置的物联网管理入口。148 环境填写 `https://192.168.10.148:9447/dts-api`，场景和发布预览继续使用各自的业务网关。
 
 「Unity WebGPU」是灰色时，检查 `.env.development.local` 里的 `VITE_UNITY_WEB_BOOTSTRAP_URL` 是否为 `./unity-runtime/bootstrap`，保存后重新运行 `pnpm dev`。按钮写着浏览器不支持时，使用支持网页图形接口的浏览器和安全页面来源。
 
 线程版播放器需要主网页提供 `Cross-Origin-Opener-Policy: same-origin` 和 `Cross-Origin-Embedder-Policy: credentialless`（或 `require-corp`），并使用 HTTPS 或受信任的 localhost。Vite 开发与预览服务已提供这些头；生产环境须在网页服务器上配置，不能只加在播放器资源服务器。部署配置的 `build.threadsRequired` 应设为 `true`。修改响应头后完整刷新页面，浏览器中 `crossOriginIsolated` 应为 `true`。
 
-#### 在局域网访问网页渲染
+#### 在局域网访问开发页
+
+将 `UNITY_WEB_DEV_ORIGIN` 改为本机局域网地址与端口，例如 `https://192.168.10.247:8443`。已有同地址的项目证书会复用，缺少证书文件时由开发服务器补齐。新证书的公开文件位于 `.tmp/unity-web-lan/`，访问端需信任该证书。开发热更新和固定发布预览共用 `pnpm dev` 打印的地址。
+
+#### 独立查看局域网构建产物
 
 在运行前端和存放播放器的 Windows 电脑上，用 PowerShell 7 在项目根目录执行以下命令。将示例地址换成实际网卡地址，启动后保留窗口。
 
@@ -240,15 +240,15 @@ powershell -ExecutionPolicy Bypass -File .\Tools\DualRender\package.ps1 -Target 
 
 先做一次，两边共用：
 
-1. 在 `D:\UnityProject\wx-vue-unity` 执行 `pnpm dev`。
-2. 浏览器打开 `http://localhost:5180`。WebGPU 不要用 `127.0.0.1` 或局域网 IP。
+1. 在网页项目根目录执行 `pnpm dev`。
+2. 浏览器打开终端显示的加密开发地址。
 3. 登录。
 
 `.env.development.local` 里填写当前环境的云渲染配置，以及网页入口 `VITE_UNITY_WEB_BOOTSTRAP_URL=./unity-runtime/bootstrap`。改完要重启 `pnpm dev`。
 
 ### 4.1 看 WebGPU
 
-确认当前前端项目的 `public/unity-web/` 已有播放器、网页资源和启动描述，双击 `scripts/启动WebGPU网关.bat`，保持网关运行。在场景列表点「进入」，选「Unity WebGPU」，状态走到「Unity 场景已就绪」后即可操作。
+加密开发入口已经启动播放器网关。在场景列表点「进入」并选择「Unity WebGPU」，等状态显示「Unity 场景已就绪」后即可操作。已发布场景可直接从场景列表打开预览。
 
 ### 4.2 看打包好的 Windows 云渲染
 
@@ -300,7 +300,9 @@ Launcher 没开、席位已满，或它指向的 exe 路径不对时，页面会
 
 在项目根目录运行 `pnpm run build:test148`，网页产物默认输出到 `D:/UnityProject/jtyf-dts-webgpu/artifacts/Builds/latest/frontend-production/candidate/dts`。也可用 `--output-root` 指定同一 D 盘构建根目录内的隔离验收目录。
 
-公开部署参数统一维护在 `config/test148.frontend.json`。该入口显式使用 `/dts-api` 访问业务服务、9449 读取当前模型资源、9444 下载签名文件，以及 `./unity-runtime/bootstrap` 启动现有播放器。配置不包含账号、密码或令牌。后续模板等功能发布应复用此入口，避免临时环境变量遗漏后将模型读取退回 9447 的旧接口。
+公开部署参数统一维护在 `config/test148.frontend.json`。场景列表与票据签发走 `/dts-api`，固定发布读取走站点同源的 `/admin-api/dim3d/scene/publication/preview` 及其 `/resources`、`/file`。站点代理须让签发和读取落到同一业务环境，并保留票据请求头。播放器由站点已有的 `/dts/unity-runtime/bootstrap` 提供。当前模型目录从 9449 读取，签名文件由 9444 下载。
+
+部署到已有上述代理的加密站点后，直接登录站点打开固定发布预览。预览读取的是该站点业务环境内的发布记录。部署其他环境时沿用同样的代理关系和页面隔离响应头。
 
 构建不会自动上传、切换站点或重新打包 Unity。发布时保留当前页面旧散列资源，核对现场配置后再原子切换静态目录，保留上一版本用于回退。`build-environment.json` 记录本次采用的公开参数。
 

@@ -107,6 +107,8 @@ export async function createEditorUnityObject(
   object.metadata = {
     ...object.metadata,
     unityDropMapping: position ? 'runtime-world-position' : 'scene-default',
+    // 新拖入模型默认用低开销的盒体参与物理射线拾取。内置几何体继续使用自身的碰撞形状。
+    ...(object.type === 'model' ? { modelCollision: { enabled: true, type: 'box' } } : {}),
   }
   if ((model.modelType === DRAG_MODEL_ENUM.Model || model.modelType === DRAG_MODEL_ENUM.CustomModel)
     && (!model.resourceAsset?.id?.trim() || !object.asset?.url)) {

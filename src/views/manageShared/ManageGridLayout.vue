@@ -29,8 +29,9 @@
           @click="handleSelect(item)"
         >
           <div class="manage-grid-card__media" :style="{ height: `${coverHeight}px` }">
+            <!-- 四类管理卡片共用此封面入口。禁止拖出封面，同时保留点击和键盘激活。 -->
             <div
-              class="manage-grid-card__media-inner"
+              class="manage-grid-card__media-inner select-none"
               :class="{ 'is-interactive': mediaInteractive }"
               :style="{ padding: mediaPadding }"
               :role="mediaInteractive ? 'button' : undefined"
@@ -38,12 +39,14 @@
               :aria-label="mediaInteractive ? `预览${item.name}` : undefined"
               @click="handleMediaClick($event, item)"
               @keydown="handleMediaKeydown($event, item)"
+              @dragstart.prevent
             >
               <img
                 :src="item.imgPath || coverFallback"
                 :alt="item.name"
                 class="manage-grid-card__image"
                 :style="{ objectFit: coverFit }"
+                draggable="false"
                 @load="handleImageLoad"
                 @error="handleImageError"
               />
