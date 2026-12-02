@@ -109,7 +109,7 @@ GIS 由 Unity 工程中的 Cesium for Unity 渲染，网页不安装 CesiumJS。
 ### 0.4 启动 WebGPU 并进入场景
 
 1. 确认项目已配置网页播放器交付目录。默认从 `public/unity-web/` 读取播放器和启动描述。
-2. 在 `.env.development.local` 配置 `UNITY_WEB_DEV_ORIGIN=https://localhost:8443`。Windows 安装第七版命令行环境（PowerShell 7）后，开发服务器会按需补齐项目证书。使用自备证书时，同时配置 `UNITY_WEB_DEV_TLS_KEY` 和 `UNITY_WEB_DEV_TLS_CERT`。
+2. 配置业务服务器地址。开发服务自动选择本机地址，`VITE_DEV_SERVER_PORT` 默认是 `8443`。Windows 安装第七版命令行环境（PowerShell 7）后，开发服务器会按需补齐项目证书。使用自备证书时，同时配置 `UNITY_WEB_DEV_TLS_KEY` 和 `UNITY_WEB_DEV_TLS_CERT`。
 3. 运行 `pnpm dev`，打开终端显示的加密地址并登录。开发服务自动启动环回播放器网关，并用同源代理访问 `VITE_DIM3D_SERVER_URL` 配置的业务环境。
 4. 在场景列表打开固定发布预览，或进入普通三维、GIS 场景并选择「Unity WebGPU」。播放器就绪后即可操作。
 
@@ -121,7 +121,7 @@ GIS 由 Unity 工程中的 Cesium for Unity 渲染，网页不安装 CesiumJS。
 
 #### 在局域网访问开发页
 
-将 `UNITY_WEB_DEV_ORIGIN` 改为本机局域网地址与端口，例如 `https://192.168.10.247:8443`。已有同地址的项目证书会复用，缺少证书文件时由开发服务器补齐。新证书的公开文件位于 `.tmp/unity-web-lan/`，访问端需信任该证书。开发热更新和固定发布预览共用 `pnpm dev` 打印的地址。
+`pnpm dev` 会打印检测到的本机加密地址。存在多块网卡时，优先使用通往业务服务器的私有 IPv4 地址。无法确定网卡时回退到 `localhost`，需要指定网卡时可通过本机环境变量 `UNITY_WEB_DEV_ORIGIN` 覆盖。网卡地址变化后，重启开发服务即可重新检测。新证书的公开文件位于 `.tmp/unity-web-lan/`，首次访问新地址的设备需信任该证书。
 
 #### 独立查看局域网构建产物
 

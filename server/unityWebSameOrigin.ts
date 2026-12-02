@@ -1,10 +1,11 @@
 import { execFileSync, fork } from 'node:child_process'
 import { createPrivateKey, X509Certificate } from 'node:crypto'
+import { createSocket } from 'node:dgram'
 import { once } from 'node:events'
 import { existsSync, readFileSync } from 'node:fs'
 import { Agent as HttpsAgent } from 'node:https'
 import { isIP } from 'node:net'
-import { homedir } from 'node:os'
+import { homedir, networkInterfaces } from 'node:os'
 import path from 'node:path'
 import * as tls from 'node:tls'
 import type { ProxyOptions } from 'vite'
@@ -17,6 +18,44 @@ export function readUnityWebOrigin(value: string, name: string, secure = true): 
     throw new Error(`${name} 必须填写 ${secure ? 'HTTPS' : 'HTTP 或 HTTPS'} 站点根地址`)
   }
   return url
+}
+
+/** 查询操作系统到业务服务器的出站地址。连接数据报套接字只选路由，不发送数据。 */
+function getBackendSourceAddress(backend: URL): Promise<string | undefined> {
+  return new Promise(resolve => {
+    const socket = createSocket('udp4')
+    const finish = (address?: string) => {
+      clearTimeout(timeout)
+      socket.close()
+      resolve(address)
+    }
+    const timeout = setTimeout(finish, 1000)
+    socket.once('error', () => finish())
+    socket.connect(Number(backend.port || (backend.protocol === 'https:' ? 443 : 80)), backend.hostname, () => {
+      finish(socket.address().address)
+    })
+  })
+}
+
+/** 自动模式从本机私有 IPv4 中优先选通往业务服务器的网卡，避开环回和虚拟代理地址。 */
+export async function resolveUnityWebDevOrigin(env: Record<string, string>): Promise<URL | undefined> {
+  // 未设置旧版跳转且有可直连的业务地址时默认开启。空值保留普通开发，完整网址可固定入口。
+  const canDetect = !env.UNITY_WEB_LAN_REDIRECT_ORIGIN && /^https?:\/\//i.test(env.VITE_DIM3D_SERVER_URL || '')
+  const configured = env.UNITY_WEB_DEV_ORIGIN ?? (canDetect ? 'auto' : '')
+  if (!configured) return
+  if (configured !== 'auto') return readUnityWebOrigin(configured, 'UNITY_WEB_DEV_ORIGIN')
+
+  const backend = readUnityWebOrigin(env.VITE_DIM3D_SERVER_URL, 'VITE_DIM3D_SERVER_URL', false)
+  const port = Number(env.VITE_DEV_SERVER_PORT || 8443)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('开发端口必须是 1 到 65535 之间的整数')
+
+  const candidates = [...new Set(Object.values(networkInterfaces()).flatMap(entries => (entries ?? [])
+    .filter(({ address, family, internal }) => family === 'IPv4' && !internal && /^(?:10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)/.test(address))
+    .map(({ address }) => address)))]
+  const preferred = candidates.length > 1 ? await getBackendSourceAddress(backend) : candidates[0]
+  // 多网卡且无法确定业务路由时使用本机环回，避免随系统网卡枚举顺序切换证书和入口。
+  const hostname = preferred && candidates.includes(preferred) ? preferred : 'localhost'
+  return new URL(`https://${hostname}:${port}`)
 }
 
 /** 优先使用现有证书。Windows 默认材料不可用时复用项目证书脚本，仅补齐文件。 */

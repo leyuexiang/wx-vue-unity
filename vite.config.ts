@@ -1,7 +1,7 @@
 import { fileURLToPath, URL } from 'node:url'
 import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs'
 import path from 'node:path'
-import { defineConfig, loadEnv, type Plugin } from 'vite'
+import { defineConfig, loadEnv, type Plugin, type UserConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import vueJsx from '@vitejs/plugin-vue-jsx'
 import tailwindcss from '@tailwindcss/vite'
@@ -11,7 +11,7 @@ import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 import Icons from 'unplugin-icons/vite'
 import IconsResolver from 'unplugin-icons/resolver'
 import { createMediaMiddleware } from './server/mediaMiddleware'
-import { createUnityWebSameOrigin, readUnityWebDevTls, readUnityWebOrigin } from './server/unityWebSameOrigin'
+import { createUnityWebSameOrigin, readUnityWebDevTls, resolveUnityWebDevOrigin } from './server/unityWebSameOrigin'
 
 /** 复用来源的大模块预筛选修复，避免代码编辑器的工作线程转换触发正则栈溢出。 */
 const boundedImportMetaFilter = (): Plugin => ({
@@ -26,12 +26,12 @@ const boundedImportMetaFilter = (): Plugin => ({
 })
 
 /** 只接入页面、二维组件和媒体构建能力；云渲染使用独立传输层，不安装浏览器三维插件。 */
-export default defineConfig(({ mode, command, isPreview }) => {
+export default defineConfig(async ({ mode, command, isPreview }): Promise<UserConfig> => {
   const root = process.cwd()
   const env = loadEnv(mode, root, ['VITE_', 'UNITY_WEB_DEV_', 'UNITY_WEB_LAN_REDIRECT_ORIGIN'])
   const base = env.VITE_BASE_URL || '/dts/'
-  const devOrigin = command === 'serve' && !isPreview && env.UNITY_WEB_DEV_ORIGIN
-    ? readUnityWebOrigin(env.UNITY_WEB_DEV_ORIGIN, 'UNITY_WEB_DEV_ORIGIN') : undefined
+  // 开发启动时才选本机地址，生产构建与静态预览无需探测网卡或读取开发证书。
+  const devOrigin = command === 'serve' && !isPreview ? await resolveUnityWebDevOrigin(env) : undefined
   const sameOrigin = devOrigin && createUnityWebSameOrigin(root, devOrigin, base, env)
   const devTls = devOrigin && readUnityWebDevTls(root, devOrigin, env)
   const lanRedirect = command === 'serve' && !devOrigin && env.UNITY_WEB_LAN_REDIRECT_ORIGIN
