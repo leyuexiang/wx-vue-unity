@@ -136,7 +136,8 @@
           </div>
         </ScenePropertyRow>
 
-        <ScenePropertyRow label="旋转">
+        <!-- 看板朝向由相机决定，面板尺寸由外观配置控制。 -->
+        <ScenePropertyRow v-if="!object.billboard" label="旋转">
           <div class="scene-object-base-panel__axes">
             <ScenePropertyNumberInput
               :model-value="draft.rotation[0]"
@@ -165,7 +166,7 @@
           </div>
         </ScenePropertyRow>
 
-        <ScenePropertyRow v-if="!object.firstPerson">
+        <ScenePropertyRow v-if="!object.firstPerson && !object.billboard">
           <template #label>
             <span>缩放</span>
             <button
@@ -207,6 +208,8 @@
         </ScenePropertyRow>
       </div>
     </section>
+    <BillboardBase v-if="object.billboard && store && commandBus" :key="object.id"
+      :config="object.billboard" :object-id="object.id" :store="store" :command-bus="commandBus" :disabled="!canEdit" />
     <section v-if="object.firstPerson" class="scene-edit-property-section">
       <div class="scene-edit-property-section__header">第一人称相机</div>
       <div class="scene-edit-property-section__body">
@@ -236,7 +239,7 @@
 
   <el-empty
     v-else-if="object && !isSupportedObject"
-    description="此对象类型保留专用属性面板，本次仅接入模型和基础几何体"
+    description="此对象类型暂未接入基础属性面板"
   />
   <el-empty v-else description="请选择三维模型" />
 </template>
@@ -262,6 +265,7 @@ import ScenePropertyNumberInput from '../../PropertyControls/ScenePropertyNumber
 import ScenePropertyRadioGroup from '../../PropertyControls/ScenePropertyRadioGroup/index.vue'
 import ScenePropertyRow from '../../PropertyControls/ScenePropertyRow/index.vue'
 import ScenePropertySwitch from '../../PropertyControls/ScenePropertySwitch/index.vue'
+import BillboardBase from '../../BasePanel/BillboardBase/index.vue'
 import { readModelCollision, type ModelCollisionConfig } from '@/scene-platform/core/modelCollision'
 
 defineOptions({ name: 'SceneObjectBasePanel' })
@@ -305,7 +309,7 @@ const object = computed(() => {
 })
 
 const isSupportedObject = computed(() => object.value?.type === 'model' || object.value?.type === 'primitive' ||
-  object.value?.type === 'group' || (object.value?.type === 'camera' && !!object.value.firstPerson))
+  object.value?.type === 'group' || !!object.value?.billboard || (object.value?.type === 'camera' && !!object.value.firstPerson))
 const isEffectivelyLocked = computed(() =>
   Boolean(props.store && props.objectId && props.store.isObjectEffectivelyLocked(props.objectId)),
 )

@@ -6,8 +6,9 @@ import type {
   SceneObject,
   SceneType,
 } from '@/scene-platform'
-import { attachDataBindingOverflow } from './dataBindingOverflow'
-import { isBuiltinSceneAssetId } from './editorBuiltinResourceRegistry'
+import { normalizeSceneDataBindings } from './dataBindingOverflow'
+import { ensureEditorSceneStreamingChunks } from './editorSceneStreamingChunkAdapter'
+import { getBuiltinSceneResourceUrl, isBuiltinSceneAssetId } from './editorBuiltinResourceRegistry'
 import { isProxy, toRaw } from 'vue'
 import { projectInstanceDefinition } from '@/scene-core/model/instanceDefinition'
 import { getPersistableWeatherConfig } from './editorSceneWeatherAdapter'
@@ -578,6 +579,7 @@ const sanitizeBillboard = (object: SceneObject): ScenePackageJsonValue | undefin
   const blocks = getArray(content?.blocks)
   const appearance = getRecord(billboard.appearance)
   const isBuiltin = Boolean(object.asset && isBuiltinSceneAssetId(object.asset.id))
+  const builtinUrl = isBuiltin ? getBuiltinSceneResourceUrl('billboard-logo') : undefined
 
   return {
     ...billboard,
@@ -586,12 +588,16 @@ const sanitizeBillboard = (object: SceneObject): ScenePackageJsonValue | undefin
       blocks: blocks.map((block) => {
         const record = getRecord(block)
         if (record?.type !== 'image') return block
-        return record.imageResourceKey || isBuiltin ? { ...record, imageSrc: '' } : block
+        if (record.imageResourceKey || (builtinUrl && record.imageSrc === builtinUrl)) {
+          return { ...record, imageSrc: '' }
+        }
+        // 旧包用空字符串代表等待恢复的内置图标。空值明确记录用户已清除，重开时保持为空。
+        return isBuiltin && !record.imageSrc ? { ...record, imageSrc: null } : block
       }),
     },
     appearance: {
       ...appearance,
-      ...(appearance.backgroundImageResourceKey || isBuiltin ? { backgroundImage: null } : {}),
+      ...(appearance.backgroundImageResourceKey ? { backgroundImage: null } : {}),
     },
   }
 }
@@ -1174,6 +1180,7 @@ const collectDependencies = (
   projectedDeviceBindings: ScenePackageJsonValue[],
 ): SceneDependenciesPackage => {
   const resources = new Map<string, SceneResourcePackage>()
+  const previousTwoDImages = new Map<string, SceneResourcePackage>()
   const settings = getSettings(scene)
   /**
    * 已组装的新场景把正式依赖保存于 settings.dependencies。仅当它不存在时，才读取历史镜像，
@@ -1245,20 +1252,16 @@ const collectDependencies = (
     const persistentOwners = owners.filter(
       (owner) => !(owner.domain === 'twoD' && owner.ownerType === 'instance'),
     )
-    /** 旧二维普通组件资源不再属于 dependencies；无拥有者时仅按历史编号集合判断。 */
+    const persistedResource = { ...sanitized, resourceKey, assetId, kind, owners: persistentOwners }
+    /** 二维拥有者由本次投影重建。仅缓存图片描述，避免仍被引用的逻辑键丢失迁移后的物理编号。 */
     if (
       (owners.length > 0 && persistentOwners.length === 0) ||
       (owners.length === 0 && legacyTwoDResourceKeys.has(resourceKey))
     ) {
+      if (kind === 'image') previousTwoDImages.set(resourceKey, persistedResource)
       continue
     }
-    resources.set(resourceKey, {
-      ...sanitized,
-      resourceKey,
-      assetId,
-      kind,
-      owners: persistentOwners,
-    })
+    resources.set(resourceKey, persistedResource)
   }
 
   const register = (asset: AssetRef, owner: SceneDependencyOwner, usageType?: string) => {
@@ -1277,11 +1280,17 @@ const collectDependencies = (
       })
     )
       return
-    const old = resources.get(asset.id)
+    const previousImage = asset.kind === 'image' ? previousTwoDImages.get(asset.id) : undefined
+    const old = resources.get(asset.id) ?? previousImage
     if (old) {
       addOwner(old.owners, owner)
       old.kind = asset.kind
       if (asset.hash) old.contentHash = asset.hash
+      // 图片只有在当前组件或三维对象重新引用时才写回资源包，已移除的图片不会随历史描述保留。
+      if (old === previousImage) {
+        resources.set(asset.id, old)
+        previousTwoDImages.delete(asset.id)
+      }
       return
     }
     resources.set(asset.id, {
@@ -1512,7 +1521,10 @@ export const createSceneFourPackageDocuments = (
   const gisLayers = scene.layers.filter((layer) =>
     ['imagery', 'terrain', 'tileset', 'vector'].includes(layer.type),
   )
-  return attachDataBindingOverflow({
+  // 保存和另存模板共用流式分块，按领域对象补齐成员，独立于播放器当前加载的模型。
+  const streamingWithChunks = ensureEditorSceneStreamingChunks(scene).streaming
+  const streaming = streamingWithChunks?.chunks.length ? streamingWithChunks : scene.streaming
+  return normalizeSceneDataBindings({
     scene: {
       schemaVersion: scene.schemaVersion,
       /**
@@ -1546,7 +1558,7 @@ export const createSceneFourPackageDocuments = (
         .map((object) => toThreeTarget(object, scene.id)),
       layers: scene.layers.map(toLayer),
       streaming: cloneRecord(
-        scene.streaming ?? { groups: [], chunks: [], chunkTargets: [] },
+        streaming ?? { groups: [], chunks: [], chunkTargets: [] },
         '$.threeD.streaming',
       ),
       cameraPaths: cloneScenePackageJsonValue(

@@ -61,8 +61,12 @@ export async function createEditorUnityObject(
   if (model.modelType === DRAG_MODEL_ENUM.FirstPerson && !context.host.getRuntime().capabilities.editing.firstPerson) {
     throw new Error('当前播放器需要更新后才能添加第一人称')
   }
+  const isBillboard = model.modelType === DRAG_MODEL_ENUM.Image && model.componentKind === 'billboard'
+  if (isBillboard && !context.host.getRuntime().capabilities.editing.billboard) {
+    throw new Error('当前播放器需要更新后才能添加三维看板')
+  }
   if (model.modelType !== DRAG_MODEL_ENUM.Model && model.modelType !== DRAG_MODEL_ENUM.CustomModel
-    && model.modelType !== DRAG_MODEL_ENUM.Geometry && model.modelType !== DRAG_MODEL_ENUM.FirstPerson) {
+    && model.modelType !== DRAG_MODEL_ENUM.Geometry && model.modelType !== DRAG_MODEL_ENUM.FirstPerson && !isBillboard) {
     throw new Error('当前渲染暂不支持拖入此类三维资源')
   }
   const { host } = context

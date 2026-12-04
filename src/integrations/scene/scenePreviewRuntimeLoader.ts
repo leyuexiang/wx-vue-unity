@@ -3,17 +3,23 @@ import {
   createSceneStore,
   resolveSceneStreamingConfigForRuntime,
   type SceneDefinition,
+  type SceneStore,
   type SceneRepository,
   type SceneRuntime,
-  type SceneStore,
 } from '@/scene-platform'
 import type { RenderSceneApiLike, ThreeRuntimeOptions } from '@/types/legacyRuntimePort'
-import { INTERACTIVE_EVENT_ENUM } from '@/enums/scenePanelEnum'
-import { evaluateConditionBlock } from '@/utils/renderScene/conditionRuntime'
 import type renderScene from '@/utils/renderScene'
 import type { IotPublicationAccess } from '@/servers/manual/iot/api'
-import type { FixedPublication } from './fixedScenePublication'
-import { createEditorSceneInteractionActionRuntimePort } from './editorSceneInteractionActionRuntime'
+import { FIXED_PUBLICATION_DEPENDENCY_BATCH_SIZE, type FixedPublication } from './fixedScenePublication'
+import { appLogger } from '@/utils/logger'
+import {
+  createEditorSceneInteractionActionRuntimePort,
+  type EditorSceneInteractionActionRuntimePort,
+} from './editorSceneInteractionActionRuntime'
+import {
+  createEditorSceneObjectBehaviorRuntime,
+  type EditorSceneObjectBehaviorRuntime,
+} from './editorSceneObjectBehaviorRuntime'
 import { getLegacyRenderSceneApiFromRuntime } from './editorLegacyRenderSceneAccess'
 import { loadEditorSceneDefinition } from './editorSceneLoadAdapter'
 import { readImportedVegetationAddress } from './importVegetationPublication'
@@ -33,8 +39,7 @@ import {
   type EditorWidgetSceneFragmentApplier,
 } from './editorSceneWidgetSnapshotAdapter'
 import type { WidgetSceneFragment } from './widgetRuntime/widgetSceneFragment'
-import type { WidgetLayerNode } from '@/types/threeScene'
-import { collectWidgetGroupWidgetIds } from '@/utils/widgetLayer'
+import type { WidgetLayerGroupNode, WidgetLayerNode } from '@/types/threeScene'
 import {
   assembleSceneDefinitionFromRuntimeFragments,
   type SceneRuntimePublishedFragment,
@@ -101,7 +106,7 @@ export interface ScenePreviewRuntimeLoaderOptions {
   appendWidgetFragment?: EditorWidgetSceneFragmentApplier
   /** 发布运行态编号；传入后只读取三个完整发布包和按需实例依赖，不再读取编辑草稿。 */
   publicationId?: string
-  /** 固定发布一次读取四包，依赖和测点映射随快照同时进入当前运行时。 */
+  /** 固定发布的基础三包及同一票据的按需实例依赖入口。 */
   fixedPublication?: FixedPublication
   getIotPublicationAccess?: () => IotPublicationAccess | null
   /** 测试或宿主可注入分片协调器；生产环境使用真实发布接口。 */
@@ -113,6 +118,8 @@ export interface ScenePreviewRuntimeLoadResult {
   runtime: SceneRuntime | null
   runtimeType: SceneRuntime['type'] | null
   renderSceneApi: RenderSceneApiLike | null
+  /** 二维事件通过当前发布会话的动作端口联动播放器。 */
+  actionRuntime: EditorSceneInteractionActionRuntimePort | null
   loadedBy: ScenePreviewRuntimeLoadSource
 }
 
@@ -132,6 +139,8 @@ export interface ScenePreviewRuntimeController {
   activateSceneObject: (objectId: string) => Promise<SceneDefinition['objects'][number] | null>
   /** 交互/状态动作等待目标三维实例及首次数据就绪；已准备目标同步复用。 */
   prepareSceneObjects: (objectIds: readonly string[]) => void | Promise<void>
+  /** 页面注册二维端口并进入预览后，才开始执行三维初始状态及拾取事件。 */
+  startObjectPreview: () => Promise<void> | undefined
   dispose: () => void
 }
 
@@ -140,6 +149,7 @@ const createEmptyPreviewRuntimeLoadResult = (): ScenePreviewRuntimeLoadResult =>
   runtime: null,
   runtimeType: null,
   renderSceneApi: null,
+  actionRuntime: null,
   loadedBy: 'empty',
 })
 
@@ -269,12 +279,23 @@ const isWidgetInitiallyVisible = (widget: WidgetSceneFragment['widgets'][number]
  */
 const collectInitiallyVisibleWidgetIds = (fragment: WidgetSceneFragment): string[] => {
   const hiddenByGroup = new Set<string>()
-  fragment.widgetLayerTree.forEach((node) => {
-    if (node.type !== 'group' || node.visible !== false) return
-    collectWidgetGroupWidgetIds(fragment.widgetLayerTree, node.id).forEach((widgetId) =>
-      hiddenByGroup.add(widgetId),
-    )
-  })
+  const groups = new Map<string, WidgetLayerGroupNode>()
+  const hiddenGroupIds: string[] = []
+  for (const node of fragment.widgetLayerTree) {
+    if (node.type !== 'group') continue
+    groups.set(node.id, node)
+    if (node.visible === false) hiddenGroupIds.push(node.id)
+  }
+  // 每个隐组最多遍历一次，避免多层隐藏祖先重复扫描同一子树。
+  const visited = new Set<string>()
+  for (let index = 0; index < hiddenGroupIds.length; index++) {
+    const id = hiddenGroupIds[index]!
+    const group = groups.get(id)
+    if (!group || visited.has(id)) continue
+    visited.add(id)
+    group.children.forEach((widgetId) => hiddenByGroup.add(widgetId))
+    group.childGroupIds?.forEach((childId) => hiddenGroupIds.push(childId))
+  }
 
   const widgetById = new Map(fragment.widgets.map((widget) => [widget.id, widget]))
   const parentVisibilityCache = new Map<string, boolean>()
@@ -316,16 +337,25 @@ const filterWidgetLayerTree = (
   tree: readonly WidgetLayerNode[],
   widgetIds: ReadonlySet<string>,
 ): WidgetLayerNode[] => {
-  const retainedGroupIds = new Set(
-    tree
-      .filter((node) => node.type === 'group')
-      .filter((group) =>
-        collectWidgetGroupWidgetIds([...tree], group.id).some((widgetId) =>
-          widgetIds.has(widgetId),
-        ),
-      )
-      .map((group) => group.id),
-  )
+  const retainedGroupIds = new Set<string>()
+  const groupsWithMatchingWidgets: string[] = []
+  const parentsByGroup = new Map<string, string[]>()
+  for (const node of tree) {
+    if (node.type !== 'group') continue
+    if (node.children.some((widgetId) => widgetIds.has(widgetId))) groupsWithMatchingWidgets.push(node.id)
+    for (const childId of node.childGroupIds ?? []) {
+      const parents = parentsByGroup.get(childId)
+      if (parents) parents.push(node.id)
+      else parentsByGroup.set(childId, [node.id])
+    }
+  }
+  // 从有效部件所在组反向保留祖先，每条分组关系只处理一次。
+  for (let index = 0; index < groupsWithMatchingWidgets.length; index++) {
+    const id = groupsWithMatchingWidgets[index]!
+    if (retainedGroupIds.has(id)) continue
+    retainedGroupIds.add(id)
+    parentsByGroup.get(id)?.forEach((parentId) => groupsWithMatchingWidgets.push(parentId))
+  }
   const filtered: WidgetLayerNode[] = []
   tree.forEach((node) => {
     if (node.type === 'widget') {
@@ -473,25 +503,33 @@ const withWidgetFragment = (scene: SceneDefinition, fragment: WidgetSceneFragmen
 /**
  * 创建预览页运行态加载器。
  *
- * 该加载器只负责“SceneDefinition -> Runtime”：
- * - 不创建 ViewportHost；
- * - 不创建 SceneStore；
- * - 不创建 CommandBus 或 RuntimeBridge；
- * - 加载失败或仓库暂无内容时交由页面保留空运行时，避免重复请求或写入不完整数据。
+ * 从发布数据创建独立运行会话。三维对象仓库、数据快照和事件订阅随本次会话释放。
  */
 export const createScenePreviewRuntimeLoader = (
   options: ScenePreviewRuntimeLoaderOptions,
 ): ScenePreviewRuntimeController => {
   let runtime: SceneRuntime | null = null
-  /** local3d 预览也需要独立的 SceneStore，供三维地图接管层和省级点击规则读取发布快照。 */
-  let previewSceneStore: SceneStore | null = null
+  const fixed = options.fixedPublication
+  const pagedFixed = fixed?.fragmentApi
+  const sceneId = fixed?.sceneId || options.sceneId
+  let publicationStore: SceneStore | undefined
+  let objectBehaviorRuntime: EditorSceneObjectBehaviorRuntime | undefined
+  let previewActionRuntime: EditorSceneInteractionActionRuntimePort | null = null
   let fragmentLoader: SceneRuntimeFragmentLoader | null = null
   let runtimeFragments: ScenePreviewRuntimeFragments | undefined
   let cachedWidgetFragment: WidgetSceneFragment | null = null
+  const cachedWidgetIds = new Set<string>()
   /** 二维请求轮询不依赖旧 Three 实例，因此 GIS 与 local3d 发布场景共用同一控制器。 */
   let sceneDataPollingRuntime: SceneDataPollingRuntime | null = null
+  let initialFixedData: Promise<void> | undefined
   /** 按需依赖已补全的三维对象只保存在当前发布会话，用于统一请求调度，不回写基础三包。 */
   const runtimeDataObjects = new Map<string, SceneDefinition['objects'][number]>()
+  /** 资源描述可缓存到会话结束。只有已驻留实例参与状态、轮询和交互。 */
+  const activeFixedObjects = new Map<string, SceneDefinition['objects'][number]>()
+  const lightweightFixedObjects = new Map<string, SceneDefinition['objects'][number]>()
+  let pollingRefreshQueued = false
+  let fixedAssemblyInput: { threeD: unknown; twoD: Record<string, unknown>; scene: unknown } | undefined
+  const fixedWidgetRecords = new Map<string, Record<string, unknown>>()
   /** 首屏地图对象要参与数据轮询，但点击前仍需从行为分片补齐完整交互配置。 */
   const preloadedRuntimeObjectIds = new Set<string>()
   /** 发布依赖响应生成的地址索引只存在于当前预览控制器内存，释放页面时同步清空。 */
@@ -515,6 +553,11 @@ export const createScenePreviewRuntimeLoader = (
 
   const dispose = () => {
     disposed = true
+    // 先停止拾取和延时动作，再释放播放器及数据请求，防止迟到回调引用本次发布。
+    objectBehaviorRuntime?.dispose()
+    objectBehaviorRuntime = undefined
+    previewActionRuntime?.dispose?.()
+    previewActionRuntime = null
     stopObjectLifecycle?.()
     stopObjectLifecycle = undefined
     objectMountWaiters.forEach((resolve) => resolve())
@@ -525,15 +568,22 @@ export const createScenePreviewRuntimeLoader = (
     runtime?.setObjectActivationResolver?.(null)
     sceneDataPollingRuntime?.dispose()
     sceneDataPollingRuntime = null
-    previewSceneStore = null
+    initialFixedData = undefined
+    fixed?.dispose?.()
     runtime?.dispose()
     fragmentLoader?.dispose()
     fragmentLoader = null
     runtimeFragments = undefined
     cachedWidgetFragment = null
+    cachedWidgetIds.clear()
     runtimeResolvedAssetUrls = {}
     runtimePackageResourceReferences = []
     runtimeDataObjects.clear()
+    activeFixedObjects.clear()
+    lightweightFixedObjects.clear()
+    fixedAssemblyInput = undefined
+    fixedWidgetRecords.clear()
+    publicationStore = undefined
     preloadedRuntimeObjectIds.clear()
     mountedWidgetIds.clear()
     widgetActivationInflight.clear()
@@ -567,6 +617,31 @@ export const createScenePreviewRuntimeLoader = (
     }),
   })
 
+  const refreshFixedPolling = () => {
+    if (pollingRefreshQueued) return
+    pollingRefreshQueued = true
+    queueMicrotask(() => {
+      pollingRefreshQueued = false
+      if (!disposed) void sceneDataPollingRuntime?.start().catch((error) =>
+        appLogger.error('ScenePreview', '刷新已激活实例的发布请求失败', error))
+    })
+  }
+
+  const activateFixedObjectBehavior = (objectId: string) => {
+    const object = runtimeDataObjects.get(objectId)
+    if (!object || activeFixedObjects.has(objectId)) return
+    activeFixedObjects.set(objectId, object)
+    publicationStore?.upsertObject(object, 'loadNormalization')
+    refreshFixedPolling()
+    // 没有数据请求的实例也要在根场景预览就绪后评估一次当前状态。
+    if (sceneDataPollingRuntime) {
+      const behavior = objectBehaviorRuntime
+      queueMicrotask(() => {
+        if (activeFixedObjects.get(objectId) === object) void behavior?.observeSceneObject(object)
+      })
+    }
+  }
+
   /**
    * 按本次真正激活的实例批量读取依赖并生成新的运行态场景快照。
    *
@@ -582,8 +657,9 @@ export const createScenePreviewRuntimeLoader = (
         scene: assembleSceneDefinitionFromRuntimeFragments({
           ...runtimeFragments,
           options: {
-            sceneId: options.sceneId || undefined,
+            sceneId: sceneId || undefined,
             resolvedAssetUrls: runtimeResolvedAssetUrls,
+            allowUnresolvedPublicationModels: Boolean(pagedFixed),
           },
         }),
       }
@@ -591,27 +667,61 @@ export const createScenePreviewRuntimeLoader = (
 
     const activated = await fragmentLoader.activateTargets(ids)
     if (disposed || !runtimeFragments) return null
+    const resourceRecords = collectRuntimeResources(activated.behaviors)
+    const fixedModelUrls: Record<string, string> = {}
     const resolvedUrls = resolvePublishedSceneAssetUrls(
-      collectRuntimeResources(activated.behaviors),
+      fixedAssemblyInput ? {
+        resources: resourceRecords.resources.filter((entry) => {
+          if (!isRecord(entry)) return false
+          const key = typeof entry.resourceKey === 'string' ? entry.resourceKey : ''
+          const model = fixed?.resources.catalog[key]
+          if (model) {
+            fixedModelUrls[key] = `unity-resource://${model.resourceId}`
+            return false
+          }
+          return entry.kind === 'image'
+        }),
+      } : resourceRecords,
       activated.resourceMetas ?? [],
       {
         /** 历史发布包若遗漏 resources，允许从基础包的 resourceRefKeys 恢复同编号资源。 */
-        additionalResources: runtimePackageResourceReferences,
+        additionalResources: fixedAssemblyInput ? [] : runtimePackageResourceReferences,
         // 植被资源接口已提供物种模型地址，普通依赖接口缺少元数据时直接复用该地址。
-        knownAssetUrls: runtimeResolvedAssetUrls,
+        // 固定发布的图片地址带签名，新批次优先采用新签名，避免命中已到期的历史地址。
+        knownAssetUrls: fixedAssemblyInput ? undefined : runtimeResolvedAssetUrls,
       },
     )
-    runtimeResolvedAssetUrls = { ...runtimeResolvedAssetUrls, ...resolvedUrls }
+    runtimeResolvedAssetUrls = { ...runtimeResolvedAssetUrls, ...resolvedUrls, ...fixedModelUrls }
+    // 固定发布只为本次命中的二维记录执行对象恢复，避免相机每移动一次就重新解析上千个组件。
+    const assembly = fixedAssemblyInput
+      ? { manifest: toAssemblyFragment({
+          publicationId: fixed?.resources.publicationId,
+          content: {
+            sceneJson: fixedAssemblyInput.scene,
+            threeDJson: fixedAssemblyInput.threeD,
+            twoDJson: {
+              ...fixedAssemblyInput.twoD,
+              components: ids.flatMap((id) => {
+                const widget = fixedWidgetRecords.get(id)
+                return widget ? [widget] : []
+              }),
+            },
+          },
+        }) }
+      : runtimeFragments
     const assembledScene = assembleSceneDefinitionFromRuntimeFragments({
-      ...runtimeFragments,
+      ...assembly,
       behaviorFragments: activated.behaviors.map(toAssemblyFragment),
       options: {
-        sceneId: options.sceneId || undefined,
+        sceneId: sceneId || undefined,
         resolvedAssetUrls: runtimeResolvedAssetUrls,
+        allowUnresolvedPublicationModels: Boolean(pagedFixed),
+        allowUnresolvedVegetationAssets: Boolean(pagedFixed),
       },
     })
+    const objectsById = new Map(assembledScene.objects.map((object) => [object.id, object]))
     ids.forEach((objectId) => {
-      const object = assembledScene.objects.find((item) => item.id === objectId)
+      const object = objectsById.get(objectId)
       if (object) {
         runtimeDataObjects.set(objectId, object)
         preloadedRuntimeObjectIds.delete(objectId)
@@ -630,8 +740,7 @@ export const createScenePreviewRuntimeLoader = (
    */
   const activateWidgets = async (widgetIds: readonly string[]) => {
     if (disposed || !fragmentLoader || !runtimeFragments || !cachedWidgetFragment) return
-    const cachedIds = new Set(cachedWidgetFragment.widgets.map((widget) => widget.id))
-    const uniqueIds = [...new Set(widgetIds.filter((id) => id && cachedIds.has(id)))]
+    const uniqueIds = [...new Set(widgetIds.filter((id) => id && cachedWidgetIds.has(id)))]
     /** 直接部件动作与分组动作统一递归激活其默认可见子树。 */
     const activationIds = collectEnabledWidgetIdsFromRoots(
       cachedWidgetFragment,
@@ -641,9 +750,9 @@ export const createScenePreviewRuntimeLoader = (
     const missingIds = activationIds.filter(
       (id) => !mountedWidgetIds.has(id) && !widgetActivationInflight.has(id),
     )
-    const running = activationIds
+    const running = [...new Set(activationIds
       .map((id) => widgetActivationInflight.get(id))
-      .filter((task): task is Promise<void> => Boolean(task))
+      .filter((task): task is Promise<void> => Boolean(task)))]
 
     if (missingIds.length) {
       const task = (async () => {
@@ -669,6 +778,7 @@ export const createScenePreviewRuntimeLoader = (
         await appendEditorWidgetSceneFragment(
           withWidgetFragment(activationScene, appendFragment),
           options.appendWidgetFragment,
+          () => !disposed,
         )
         if (disposed) return
         activatedFragment.widgets.forEach((widget) => mountedWidgetIds.add(widget.id))
@@ -750,6 +860,22 @@ export const createScenePreviewRuntimeLoader = (
    */
   const prepareSceneObjects = (objectIds: readonly string[]): void | Promise<void> => {
     if (disposed || !fragmentLoader || !runtime) return
+    if (pagedFixed && runtime.preparePublishedObjects) {
+      const currentRuntime = runtime
+      return (async () => {
+        const explicitOthers = [...new Set(objectIds)].filter((id) => lightweightFixedObjects.has(id) &&
+          lightweightFixedObjects.get(id)?.type !== 'model' && !activeFixedObjects.has(id))
+        if (explicitOthers.length) await activateRuntimeTargets(explicitOthers)
+        if (disposed || currentRuntime !== runtime) return
+        for (const id of explicitOthers) {
+          const object = runtimeDataObjects.get(id)
+          if (!object) continue
+          await currentRuntime.upsertObject(object)
+          activateFixedObjectBehavior(id)
+        }
+        await currentRuntime.preparePublishedObjects!(objectIds)
+      })()
+    }
     const pending: Promise<void>[] = []
     for (const id of new Set(objectIds.filter(Boolean))) {
       if (preparedActionObjectIds.has(id)) continue
@@ -790,21 +916,24 @@ export const createScenePreviewRuntimeLoader = (
     }
 
     let result: Awaited<ReturnType<typeof loadEditorSceneDefinition>>
-    if (options.fixedPublication) {
-      const { sceneId, sceneJson, threeDJson, twoDJson, dependenciesJson } = options.fixedPublication
+    if (fixed && !pagedFixed) {
+      const { sceneId, sceneJson, threeDJson, twoDJson, dependenciesJson } = fixed
       const scene = assembleSceneDefinitionFromRuntimeFragments({
         manifest: toAssemblyFragment({
-          publicationId: options.fixedPublication.resources.publicationId,
+          publicationId: fixed.resources.publicationId,
           content: { sceneJson, threeDJson, twoDJson, dependenciesJson },
         }),
         options: { sceneId },
       })
       result = { scene, loadedBy: 'scene-definition' }
-    } else if (options.publicationId?.trim()) {
+    } else if (pagedFixed || options.publicationId?.trim()) {
       /** 发布态严格以 publicationId 为数据源；GIS 与 local3d 共用同一分片协议。 */
-      fragmentLoader =
-        options.fragmentLoaderFactory?.(options.publicationId.trim()) ??
-        createSceneRuntimeFragmentLoader({ publicationId: options.publicationId.trim() })
+      const publicationId = fixed?.resources.publicationId ?? options.publicationId!.trim()
+      fragmentLoader = pagedFixed
+        ? createSceneRuntimeFragmentLoader({
+            publicationId, api: pagedFixed, maxBatchSize: FIXED_PUBLICATION_DEPENDENCY_BATCH_SIZE, maxConcurrentBatches: 2,
+          })
+        : options.fragmentLoaderFactory?.(publicationId) ?? createSceneRuntimeFragmentLoader({ publicationId })
       const initial = await fragmentLoader.loadInitial()
       /** 空植被编制草稿不属于公开运行态；先在内存中剔除，再执行资源诊断和领域校验。 */
       const publishedThreeDContent = stripUnpublishedVegetationDraft(initial.threeD.content)
@@ -828,7 +957,7 @@ export const createScenePreviewRuntimeLoader = (
             ),
           }
         : runtimeResolvedAssetUrls
-      assertPublishedVegetationPreviewResources(publishedThreeDContent, runtimeResolvedAssetUrls)
+      if (!pagedFixed) assertPublishedVegetationPreviewResources(publishedThreeDContent, runtimeResolvedAssetUrls)
       /**
        * 三个完整职责包先合成为组装器的唯一入口记录。这里仅在内存中建立包装对象，
        * 不改变后端原文，也不重新生成任何发布数据；后续仍由统一组装器决定 GIS 或 local3d。
@@ -847,15 +976,24 @@ export const createScenePreviewRuntimeLoader = (
         threeDFragments: [],
         twoDFragments: [],
       }
-      runtimePackageResourceReferences = collectScenePackageResourceReferences(
-        publishedThreeDContent,
-        initial.twoD.content,
-      )
+      const twoD = initial.twoD.content
+      if (pagedFixed && isRecord(twoD)) {
+        fixedAssemblyInput = { scene: initial.sceneBasic.content, threeD: publishedThreeDContent, twoD }
+        if (Array.isArray(twoD.components)) {
+          for (const component of twoD.components) {
+            if (isRecord(component) && typeof component.instanceId === 'string') fixedWidgetRecords.set(component.instanceId, component)
+          }
+        }
+      } else {
+        runtimePackageResourceReferences = collectScenePackageResourceReferences(publishedThreeDContent, twoD)
+      }
       const scene = assembleSceneDefinitionFromRuntimeFragments({
         ...initialAssembly,
         options: {
-          sceneId: options.sceneId || undefined,
+          sceneId: sceneId || undefined,
           resolvedAssetUrls: runtimeResolvedAssetUrls,
+          allowUnresolvedPublicationModels: Boolean(pagedFixed),
+          allowUnresolvedVegetationAssets: Boolean(pagedFixed),
         },
       })
       runtimeFragments = initialAssembly
@@ -873,6 +1011,17 @@ export const createScenePreviewRuntimeLoader = (
      * 真正写入二维仓库的组件集合会在首屏阶段按初始有效显隐筛选。
      */
     cachedWidgetFragment = fragmentLoader || options.fixedPublication ? resolveEditorWidgetSceneFragment(result.scene) : null
+    cachedWidgetFragment?.widgets.forEach(({ id }) => cachedWidgetIds.add(id))
+    const initialWidgetIds = cachedWidgetFragment ? collectInitiallyVisibleWidgetIds(cachedWidgetFragment) : []
+    // 气象、地图等常驻对象和首屏二维目标可在 Unity 启动期间合批获取，不阻塞播放器准备。
+    const residentIds = pagedFixed
+      ? result.scene.objects.filter((object) => object.type !== 'model' && object.visible).map((object) => object.id)
+      : []
+    const fixedInitialActivation = pagedFixed && (initialWidgetIds.length || residentIds.length)
+      ? activateRuntimeTargets([...initialWidgetIds, ...residentIds])
+      : undefined
+    // mount 可能走异步握手，此处先接拒绝处理，后续仍显式等待同一任务并传播错误。
+    void fixedInitialActivation?.catch(() => undefined)
 
     const nextRuntime =
       options.runtimeFactory?.(result.scene) ?? createDefaultPreviewRuntime(result.scene, options)
@@ -883,17 +1032,19 @@ export const createScenePreviewRuntimeLoader = (
      * 三维实例不会读取依赖，也不会提前解析资源地址。
      */
     nextRuntime.setObjectActivationResolver?.(async (objectIds) => {
-      const activation = await activateRuntimeTargets(objectIds)
-      if (!activation) return []
-      const objectsById = new Map(activation.scene.objects.map((object) => [object.id, object]))
+      const missing = pagedFixed ? objectIds.filter((id) => !runtimeDataObjects.has(id)) : objectIds
+      if (missing.length) await activateRuntimeTargets(missing)
       const resolvedObjects = objectIds
-        .map((objectId) => objectsById.get(objectId))
+        .map((objectId) => {
+          const object = runtimeDataObjects.get(objectId)
+          return object ? objectBehaviorRuntime?.applyPreviewOverridesToSceneObject(object) ?? object : undefined
+        })
         .filter((object): object is SceneDefinition['objects'][number] => Boolean(object))
       /**
        * 依赖补全器正在被 Runtime 等待时不能同步反向 upsert；放到微任务中刷新调度器，
        * 避免对象首轮数据应用再次进入同一个激活补全器形成递归。
        */
-      if (sceneDataPollingRuntime && resolvedObjects.length) {
+      if (!pagedFixed && sceneDataPollingRuntime && resolvedObjects.length) {
         queueMicrotask(() => void sceneDataPollingRuntime?.start())
       }
       return resolvedObjects
@@ -916,12 +1067,18 @@ export const createScenePreviewRuntimeLoader = (
       result.scene.streaming,
       'preview',
     )
-    const runtimeScene =
+    let runtimeScene =
       runtimeStreaming === result.scene.streaming
         ? result.scene
         : { ...result.scene, streaming: runtimeStreaming }
+    const fixedReady = await fixedInitialActivation
+    if (disposed) return createEmptyPreviewRuntimeLoadResult()
+    if (pagedFixed) {
+      runtimeScene.objects.forEach((object) => lightweightFixedObjects.set(object.id, object))
+      runtimeScene = { ...runtimeScene, objects: runtimeScene.objects.map((object) => runtimeDataObjects.get(object.id) ?? object) }
+    }
     runtimeScene.objects.forEach((object) => {
-      if (object.type === 'effect' && object.effect?.type === 'three-map') {
+      if (!pagedFixed && object.type === 'effect' && object.effect?.type === 'three-map') {
         runtimeDataObjects.set(object.id, object)
         preloadedRuntimeObjectIds.add(object.id)
       }
@@ -937,11 +1094,18 @@ export const createScenePreviewRuntimeLoader = (
       if (disposed) return
       if (event.type === 'mounted') {
         mountedObjectIds.add(event.objectId)
+        if (pagedFixed) activateFixedObjectBehavior(event.objectId)
         objectMountWaiters.get(event.objectId)?.()
         objectMountWaiters.delete(event.objectId)
       } else {
         mountedObjectIds.delete(event.objectId)
         preparedActionObjectIds.delete(event.objectId)
+        if (pagedFixed && activeFixedObjects.delete(event.objectId)) {
+          const original = lightweightFixedObjects.get(event.objectId)
+          if (original) publicationStore?.upsertObject(original, 'loadNormalization')
+          objectBehaviorRuntime?.suspendSceneObject(event.objectId)
+          refreshFixedPolling()
+        }
       }
     })
     await nextRuntime.loadScene(runtimeScene)
@@ -949,31 +1113,39 @@ export const createScenePreviewRuntimeLoader = (
       return createEmptyPreviewRuntimeLoadResult()
     }
 
-    /**
-     * local3d 发布预览不经过编辑器 ViewportHost；因此这里补上与编辑态相同的地图接管层，
-     * 否则 ThreeRuntime 会跳过 three-map 对象，预览中既没有地图点击拾取，也不会显示省级信息框。
-     */
-    previewSceneStore = createSceneStore(runtimeScene)
     const legacyRenderSceneApi = getLegacyRenderSceneApiFromRuntime(
       nextRuntime,
     ) as renderScene | null
-    const previewActionRuntime = createEditorSceneInteractionActionRuntimePort({
-      getRuntime: () => nextRuntime,
-      getSceneStore: () => previewSceneStore,
-      getSceneApi: () => legacyRenderSceneApi,
-      isActive: () => !disposed,
-    })
-    // 二维发布预览不创建三维呈现器；组件缓存、首次显示和依赖加载继续复用来源流程。
+    if (options.fixedPublication) {
+      const sceneStore = createSceneStore(pagedFixed
+        ? { ...runtimeScene, objects: runtimeScene.objects.map((object) => activeFixedObjects.get(object.id) ?? object) }
+        : runtimeScene)
+      publicationStore = sceneStore
+      // 独立地图效果没有普通模型挂载通知，随首批已补全常驻对象启用。
+      if (pagedFixed) {
+        for (const id of residentIds) {
+          if (runtimeDataObjects.get(id)?.type === 'effect') activateFixedObjectBehavior(id)
+        }
+      }
+      const behaviorHost = { getRuntime: () => nextRuntime, getStore: () => sceneStore }
+      const behavior = createEditorSceneObjectBehaviorRuntime({ getViewportHost: () => behaviorHost })
+      objectBehaviorRuntime = behavior
+      previewActionRuntime = createEditorSceneInteractionActionRuntimePort({
+        getRuntime: () => nextRuntime,
+        getSceneStore: () => sceneStore,
+        getSceneApi: () => legacyRenderSceneApi,
+        getSceneObject: behavior.getSceneObject,
+        onSceneObjectVisibilityChanged: behavior.recordPreviewVisibility,
+        isActive: () => !disposed,
+      })
+    }
 
     if (fragmentLoader && runtimeFragments) {
       /**
        * 首屏只激活初始有效显示的二维组件；隐藏组件仅保留在 cachedWidgetFragment，
        * 不进入 Pinia 仓库，因此不会创建 Vue 节点、ECharts 实例或提前启动数据请求。
        */
-      const initialWidgetIds = cachedWidgetFragment
-        ? collectInitiallyVisibleWidgetIds(cachedWidgetFragment)
-        : []
-      const activation = await activateRuntimeTargets(initialWidgetIds)
+      const activation = pagedFixed ? fixedReady : await activateRuntimeTargets(initialWidgetIds)
       const initialScene = activation?.scene ?? result.scene
       const initialFragment = selectWidgetFragment(
         resolveEditorWidgetSceneFragment(initialScene),
@@ -982,10 +1154,11 @@ export const createScenePreviewRuntimeLoader = (
       await applyEditorWidgetSceneFragment(
         withWidgetFragment(initialScene, initialFragment),
         options.applyWidgetFragment,
+        () => !disposed,
       )
       initialFragment.widgets.forEach((widget) => mountedWidgetIds.add(widget.id))
     } else {
-      await applyEditorWidgetSceneFragment(result.scene, options.applyWidgetFragment)
+      await applyEditorWidgetSceneFragment(result.scene, options.applyWidgetFragment, () => !disposed)
     }
     if (disposed) {
       return createEmptyPreviewRuntimeLoadResult()
@@ -1012,14 +1185,29 @@ export const createScenePreviewRuntimeLoader = (
       getRequestGlobalConfig: () => sceneRequestState.requestGlobalConfig,
       getRuntimeContext: () => ({ sceneId: result.scene?.id ?? null, publicPreview: true }),
       getIotPublicationAccess: options.getIotPublicationAccess,
-      // 固定发布已加载完整依赖，旧预览仍只运行二维数据任务。
-      getSceneObjects: () => options.fixedPublication ? result.scene?.objects ?? [] : [],
+      // 只为已挂载对象建立轮询。模型卸载时保留业务快照缓存，暂停本实例的实时请求。
+      getSceneObjects: () => pagedFixed
+        ? [...activeFixedObjects.values()]
+        : fixed ? result.scene?.objects ?? [] : [],
       applySceneObject: async (object, updateOptions) => {
-        await nextRuntime.upsertObject(object, updateOptions)
-        previewSceneStore?.upsertObject(object)
+        if (pagedFixed && !activeFixedObjects.has(object.id)) return
+        const runtimeObject = objectBehaviorRuntime?.applyPreviewOverridesToSceneObject(object) ?? object
+        await nextRuntime.upsertObject(runtimeObject, updateOptions)
+        // 规则可等待其他目标首次数据，数据发布不反向等待联动，避免形成跨实例依赖环。
+        if (!pagedFixed || activeFixedObjects.has(runtimeObject.id)) {
+          const evaluation = objectBehaviorRuntime?.observeSceneObject(runtimeObject)
+          if (!pagedFixed) await evaluation
+          else void evaluation?.catch((error) => appLogger.error('ScenePreview', '已激活对象状态评估失败', error))
+        }
       },
     })
-    await sceneDataPollingRuntime.start()
+    const dataWork = sceneDataPollingRuntime.start()
+    if (pagedFixed) {
+      // 首屏先交付组件和播放器。初始状态规则仍等待首轮数据，业务请求延迟不会挡住画面。
+      initialFixedData = dataWork.catch((error) => {
+        if (!disposed) appLogger.error('ScenePreview', '初始化发布实例数据失败', error)
+      })
+    } else await dataWork
     if (disposed) {
       return createEmptyPreviewRuntimeLoadResult()
     }
@@ -1034,6 +1222,7 @@ export const createScenePreviewRuntimeLoader = (
       runtime: nextRuntime,
       runtimeType: nextRuntime.type,
       renderSceneApi: legacyRenderSceneApi,
+      actionRuntime: previewActionRuntime,
       loadedBy: result.loadedBy,
     }
   }
@@ -1044,6 +1233,15 @@ export const createScenePreviewRuntimeLoader = (
     activateWidgetGroups,
     activateSceneObject,
     prepareSceneObjects,
+    startObjectPreview: () => {
+      const behavior = objectBehaviorRuntime
+      if (!behavior) return
+      if (!initialFixedData) return behavior.startPreview()
+      behavior.preparePreview()
+      return initialFixedData.then(() => {
+        if (!disposed && objectBehaviorRuntime === behavior) return behavior.startPreview()
+      })
+    },
     dispose,
   }
 }

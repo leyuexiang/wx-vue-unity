@@ -206,10 +206,12 @@ export class WidgetEventRuntimeService implements WidgetEventRuntimePort {
      */
     const isActive = createInteractionLifecycleGuard(actionRuntime?.isActive)
     const blocks = this.getConditionBlockList(conditionGroupList)
+    // 二维状态和点击共用同一个会话对象读取入口，延时规则也在触发时读取当前值。
+    const getSceneObject = actionRuntime?.getSceneObject
     if (blocks.some((block) => block.actionList?.some((action) => action.actionType === ACTION_TYPE_ENUM.Delay))) {
       if (!isActive()) return
       // 含等待的规则按本次触发值一次性判断条件，匹配动作仍保持原有配置顺序。
-      const actions = blocks.filter((block) => this.checkWidgetConditionBlock(block, widgetId, widget))
+      const actions = blocks.filter((block) => this.checkWidgetConditionBlock(block, widgetId, widget, getSceneObject))
         .flatMap((block) => block.actionList ?? [])
       return this.executeMatchedActions(actions, widgetId, widget, actionRuntime)
     }
@@ -217,7 +219,7 @@ export class WidgetEventRuntimeService implements WidgetEventRuntimePort {
     return runInteractionSequence(
       blocks,
       (conditionBlock) => {
-        if (!this.checkWidgetConditionBlock(conditionBlock, widgetId, widget)) return
+        if (!this.checkWidgetConditionBlock(conditionBlock, widgetId, widget, getSceneObject)) return
         return this.executeMatchedActions(conditionBlock.actionList, widgetId, widget, actionRuntime)
       },
       isActive,
@@ -266,11 +268,13 @@ export class WidgetEventRuntimeService implements WidgetEventRuntimePort {
     conditionBlock: ConditionBlokList,
     widgetId: string,
     widget: BaseWidgetConfig,
+    getSceneObject?: EditorSceneInteractionActionRuntimePort['getSceneObject'],
   ) {
     return this.adapter.evaluateConditionBlock(conditionBlock, {
       kind: 'widget',
       widgetId,
       widget,
+      ...(getSceneObject ? { getSceneObject } : {}),
     })
   }
 }

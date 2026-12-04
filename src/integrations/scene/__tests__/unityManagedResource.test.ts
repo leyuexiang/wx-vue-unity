@@ -19,6 +19,11 @@ describe('Unity托管模型四包恢复', () => {
     const payload = serializeSceneDefinitionToFourPackages(scene)
     expect(JSON.stringify(payload)).not.toContain('unity-resource://')
     expect(JSON.parse(payload.dependenciesJson).resources).toHaveLength(1)
+    // 托管模型和通用模型使用同一个三维包区块合同。
+    expect(JSON.parse(payload.threeDJson).streaming.chunks).toMatchObject([
+      { objectIds: ['car-1'], assetIds: [resourceId] },
+      { objectIds: ['car-2'], assetIds: [resourceId] },
+    ])
     const restored = assembleSceneDefinitionFromRuntimeFragments({ manifest: { fragmentType: 'manifest', fragmentKey: scene.id, contentJson: JSON.stringify(payload) }, options: { sceneId: scene.id } })
     expect(restored.objects.map((object) => object.asset)).toEqual(scene.objects.map((object) => object.asset))
     expect(validateEditorSceneAssets(restored).valid).toBe(true)

@@ -3,11 +3,12 @@ import { CURRENT_VEGETATION_SCHEMA_VERSION } from '@/scene-platform/core/vegetat
 import { projectThreeDObjectForCopyCheck, type SceneFourPackagePayload } from './sceneFourPackage'
 import type { SceneStore } from '@/scene-platform'
 import type { SceneSaveEdits } from '@/scene-platform/core/sceneSaveEdits'
-import { attachDataBindingOverflow, mergeDataBindingOverflow, SERVER_PERSISTED_DATA_BINDING_LIMIT } from './dataBindingOverflow'
+import { DATA_BINDING_OVERFLOW_METADATA_KEY, mergeDataBindingOverflow, normalizeSceneDataBindings } from './dataBindingOverflow'
+import { isEditorAutoStreamingChunk } from '@/scene-platform/core/sceneStreamingPolicy'
 import { visitThreeDObjectReferences } from './threeDObjectReferences'
 import { assertNoPublicRequestReferences } from './publicRequestReferences'
 import {
-  isEditableBehaviorRecord, isRecord, layerIdOf, layerKeyOf, mergeEditedInstanceDependencies,
+  getSavedBillboardResourceKeys, isEditableBehaviorRecord, isRecord, layerIdOf, layerKeyOf, mergeEditedInstanceDependencies,
   mergeEditedTarget, readThreeDTargetOrder, records, targetIdOf, type JsonRecord,
 } from './threeDPackageEditMerge'
 const isDeletedThreeDOwner = (value: unknown, ids: ReadonlySet<string>) =>
@@ -311,6 +312,7 @@ export function preserveUneditedThreeDDomain(
   const originalIds = new Set(threeDTargetGroups.flatMap(key => records(originalThreeD[key]).map(targetIdOf)))
   const generatedGroups = threeDTargetGroups.map(key => [key, records(generatedThreeD[key])] as const)
   const currentTargets = new Map(generatedGroups.flatMap(([, group]) => group.map(target => [targetIdOf(target), target] as const)))
+  const changedBillboardResources = new Map<string, { removed: Set<string>; current: Set<string> }>()
   const additions = generatedGroups.map(([key, group]) => [key, group
     .filter(target => typeof target.instanceId === 'string' && target.instanceId && !originalIds.has(target.instanceId))] as const)
   const newTargets = additions.flatMap(([, targets]) => targets)
@@ -346,6 +348,11 @@ export function preserveUneditedThreeDDomain(
         && JSON.stringify(target.transform) !== JSON.stringify(transform)
       const hierarchyChanged = editHierarchy && (target.parentInstanceId !== current.parentInstanceId || target.sortNo !== current.sortNo)
       const fields = saveEdits?.objects.get(id)
+      if (fields?.has('billboard')) {
+        const removed = getSavedBillboardResourceKeys(target)
+        for (const key of Array.isArray(current.resourceRefKeys) ? current.resourceRefKeys : []) removed.delete(String(key))
+        changedBillboardResources.set(id, { removed, current: getSavedBillboardResourceKeys(current) })
+      }
       if (!transformChanged && !hierarchyChanged && !fields?.size) return target
       targetsChanged = true
       groupChanged = true
@@ -366,17 +373,28 @@ export function preserveUneditedThreeDDomain(
     if (targets.length || groupChanged || deleted.size) threeD[key] = [...updated, ...targets]
   }
   if (reconcileRootTargetOrders(threeD, currentTargets, changedRootLayers)) targetsChanged = true
-  // 仅合并新增实例的区块归属和显式删除，原区块扩展及未接管成员继续保留。
-  if (deleted.size || newIds.size) {
-    const originalStreaming = isRecord(originalThreeD.streaming) ? originalThreeD.streaming : {}
-    const generatedStreaming = isRecord(generatedThreeD.streaming) ? generatedThreeD.streaming : {}
+  const originalStreaming = isRecord(originalThreeD.streaming) ? originalThreeD.streaming : {}
+  const generatedStreaming = isRecord(generatedThreeD.streaming) ? generatedThreeD.streaming : {}
+  const originalChunks = Array.isArray(originalStreaming.chunks) ? originalStreaming.chunks : []
+  const existingMembers = new Set(records(originalChunks)
+    .flatMap(chunk => Array.isArray(chunk.objectIds) ? chunk.objectIds : []))
+  const eligibleMembers = new Set([...currentTargets.keys()]
+    .filter((id): id is string => typeof id === 'string' && !existingMembers.has(id) && !deleted.has(id)))
+  let streamingChanged = false
+  // 合并新增成员及已有模型首次生成的区块，原区块扩展和未接管成员继续保留。
+  if (deleted.size || eligibleMembers.size) {
     const addedByChunk = new Map<string, { chunk: JsonRecord; ids: string[] }>()
     for (const chunk of records(generatedStreaming.chunks)) {
       if (typeof chunk.id !== 'string' || !Array.isArray(chunk.objectIds)) continue
-      const ids = chunk.objectIds.filter((id): id is string => typeof id === 'string' && newIds.has(id))
+      const automatic = isEditorAutoStreamingChunk(chunk.id,
+        Array.isArray(chunk.tags) ? chunk.tags : undefined,
+        typeof chunk.streamingGroupId === 'string' ? chunk.streamingGroupId : undefined)
+      // 只有自动区块可以补齐已有实例。手工区块仍以原始修订的成员为准。
+      const ids = chunk.objectIds.filter((id): id is string => typeof id === 'string' &&
+        (newIds.has(id) || (automatic && eligibleMembers.has(id))))
       if (ids.length) addedByChunk.set(chunk.id, { chunk, ids })
     }
-    const originalChunks = Array.isArray(originalStreaming.chunks) ? originalStreaming.chunks : []
+    streamingChanged = addedByChunk.size > 0
     const chunks = originalChunks.flatMap((chunk) => {
       if (!isRecord(chunk)) return [chunk]
       const chunkId = typeof chunk.id === 'string' ? chunk.id : undefined
@@ -394,13 +412,15 @@ export function preserveUneditedThreeDDomain(
       chunks.push({ ...chunk, objectIds: ids })
       if (typeof chunk.streamingGroupId === 'string') newGroupIds.add(chunk.streamingGroupId)
     }
-    if (Array.isArray(originalStreaming.chunks) || chunks.length) {
+    if (streamingChanged || (deleted.size && Array.isArray(originalStreaming.chunks))) {
       const originalGroups = Array.isArray(originalStreaming.groups) ? originalStreaming.groups : []
       for (const group of originalGroups) if (isRecord(group)) newGroupIds.delete(group.id)
       // 新区块不能引用不存在的分组；只补齐该批新增成员实际用到的定义。
       const newGroups = records(generatedStreaming.groups).filter((group) => newGroupIds.has(group.id))
       threeD.streaming = {
         ...originalStreaming, chunks,
+        // 旧修订可能只有空列表。首次补齐时把生成器的开关和预算一同持久化。
+        ...(!originalStreaming.options && generatedStreaming.options ? { options: generatedStreaming.options } : {}),
         ...(newGroups.length ? { groups: [...originalGroups, ...newGroups] } : {}),
       }
     }
@@ -595,22 +615,39 @@ export function preserveUneditedThreeDDomain(
     }
     const resources = new Map<string, JsonRecord>()
     const removedOwnerResources = new Set<string>()
+    const billboardOwnerChanged = (owner: unknown, key: string, change: 'removed' | 'current') =>
+      isRecord(owner) && owner.domain === 'threeD' && (!owner.ownerType || owner.ownerType === 'instance') &&
+      typeof owner.instanceId === 'string' && changedBillboardResources.get(owner.instanceId)?.[change].has(key)
     for (const item of retained) {
       if (!isRecord(item)) throw new Error('无法无损保存资源依赖')
-      const owners = Array.isArray(item.owners)
-        ? item.owners.filter(owner => !isTwoDOwner(owner) && !isRemovedOwner(owner)) : undefined
       const resourceKey = String(item.resourceKey)
-      if (Array.isArray(item.owners) && item.owners.some(isRemovedOwner)) {
+      const priorOwners = Array.isArray(item.owners) ? item.owners : []
+      const owners = priorOwners.filter(owner => !isTwoDOwner(owner) && !isRemovedOwner(owner) &&
+        !billboardOwnerChanged(owner, resourceKey, 'removed'))
+      if (priorOwners.some(owner => isRemovedOwner(owner) || billboardOwnerChanged(owner, resourceKey, 'removed'))) {
         removedOwnerResources.add(resourceKey)
       }
-      resources.set(resourceKey, { ...item, ...(owners ? { owners } : {}) })
+      if (billboardOwnerChanged(item.owner, resourceKey, 'removed')) {
+        const { owner: _owner, ...rest } = item
+        removedOwnerResources.add(resourceKey)
+        resources.set(resourceKey, { ...rest, ...(Array.isArray(item.owners) ? { owners } : {}) })
+      } else {
+        resources.set(resourceKey, { ...item, ...(Array.isArray(item.owners) ? { owners } : {}) })
+      }
     }
-    for (const item of current) {
+    // 已有看板换图后也登记新资源，并按实例编号保持与其他图层共享的原资源所有者。
+    for (const item of records(after[key])) {
       if (!isRecord(item)) continue
       const key = String(item.resourceKey)
       const existing = resources.get(key)
-      const owners = Array.isArray(item.owners) ? item.owners.filter(isCurrentOwner) : []
-      resources.set(key, { ...(existing ?? item), owners: [...(Array.isArray(existing?.owners) ? existing.owners : []), ...owners] })
+      const owners = Array.isArray(item.owners) ? item.owners.filter(owner =>
+        isCurrentOwner(owner) || billboardOwnerChanged(owner, key, 'current')) : []
+      if (!owners.length && !isGeneratedCurrent(item)) continue
+      const priorOwners = Array.isArray(existing?.owners) ? existing.owners : []
+      const knownBillboardIds = new Set(priorOwners.filter(owner => billboardOwnerChanged(owner, key, 'current'))
+        .map(owner => (owner as JsonRecord).instanceId))
+      resources.set(key, { ...(existing ?? item), owners: [...priorOwners, ...owners.filter(owner =>
+        !billboardOwnerChanged(owner, key, 'current') || !knownBillboardIds.has((owner as JsonRecord).instanceId))] })
     }
     merged[key] = [...resources].filter(([resourceKey, item]) =>
       !removedOwnerResources.has(resourceKey) || (Array.isArray(item.owners) && item.owners.length > 0))
@@ -625,17 +662,16 @@ export function preserveUneditedThreeDDomain(
     assertNoDeletedObjectReferences(merged.behaviors, deleted, '保存草稿中的交互或状态')
     assertNoDeletedObjectReferences(scene.sceneActions, deleted, '保存草稿中的场景动作')
   }
-  // 原档和新数据合并后重新计算绑定尾部，避免服务端截断时复活已删除的旧绑定。
+  // 旧镜像已参与原始依赖合并；先去除镜像，再规范化重建结果，避免恢复已删实例的绑定。
   const dataBindings = Array.isArray(merged.dataBindings) ? merged.dataBindings : []
-  if (isRecord(scene.metadata) || dataBindings.length > SERVER_PERSISTED_DATA_BINDING_LIMIT) {
-    scene.metadata = attachDataBindingOverflow({
-      scene: { metadata: isRecord(scene.metadata) ? scene.metadata : {} },
-      dependencies: { dataBindings },
-    }).scene.metadata
-  }
+  const metadata = isRecord(scene.metadata) ? { ...scene.metadata } : {}
+  delete metadata[DATA_BINDING_OVERFLOW_METADATA_KEY]
+  const normalized = normalizeSceneDataBindings({ scene: { metadata }, dependencies: { dataBindings } })
+  if (isRecord(scene.metadata)) scene.metadata = normalized.scene.metadata
+  merged.dataBindings = normalized.dependencies.dataBindings
   const result = {
     sceneJson: JSON.stringify(scene),
-    threeDJson: newIds.size || targetsChanged || layersChanged || deleted.size || domains?.size || editedEffects?.size ||
+    threeDJson: streamingChanged || newIds.size || targetsChanged || layersChanged || deleted.size || domains?.size || editedEffects?.size ||
       weatherChanged || vegetationChanged
       ? JSON.stringify(threeD) : original.threeDJson,
     twoDJson: JSON.stringify({ ...originalTwoD, ...generatedTwoD, components,

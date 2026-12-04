@@ -7,9 +7,15 @@ vi.mock('@/request', () => ({ default: transport }))
 
 const publicationId = 'PUB-400'
 const ticket = 't'.repeat(43)
-const snapshot = { code: 200, data: { publicationId, sceneId: '8', revisionNo: 4,
-  sceneJson: '{}', threeDJson: '{}', twoDJson: '{}', dependenciesJson: '{}' } }
-const model = { resourceKey: 'model-fixed-v2', resourceId: '99', revision: '2',
+const warehouseWidgetId = 'c3a90b4a-a406-4294-8db7-ce4221aab560'
+const initialReplies = () => {
+  const header = { publicationId, sceneId: '8', revisionNo: 4 }
+  transport.mockResolvedValueOnce({ code: 200, data: { ...header, sceneJson: '{}' } })
+    .mockResolvedValueOnce({ code: 200, data: { ...header, threeDJson: '{}' } })
+    .mockResolvedValueOnce({ code: 200, data: { ...header, twoDJson: '{}' } })
+}
+const emptyItem = (instanceId: string) => ({ instanceId, resources: [], dataBindings: [], behaviors: [], deviceBindings: [] })
+const model = { resourceKey: 'model-fixed-v2', assetId: '99', kind: 'unity-model', resourceId: '99', revision: '2',
   contentHash: 'a'.repeat(64), manifestSha256: 'b'.repeat(64), contentFormat: 'model.gltf.v1',
   platform: 'WebGL', appCompatibility: '1.0.0', manifestPath: 'manifest.json' }
 
@@ -21,24 +27,93 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllEnvs())
 
-it('从同一票据装配快照和资源键，支持同一资产的不同固定修订', async () => {
+it('首屏只读取三包，实例依赖使用续期票据并保留同一资产的不同固定修订', async () => {
   const updated = { ...model, resourceKey: 'model-fixed-v3', revision: '3' }
-  transport.mockResolvedValueOnce(snapshot).mockResolvedValueOnce({ code: 200, data: { publicationId, resources: [model, updated] } })
+  initialReplies()
   const release = await loadFixedScenePublication(publicationId, ticket)
   expect(release.revisionNo).toBe(4)
+  expect(Object.keys(release.resources.catalog)).toEqual([])
+  expect(transport.mock.calls.map(([url]) => new URL(url).pathname.split('/').at(-1))).toEqual(['sceneBasic', 'threeD', 'twoD'])
+  transport.mockResolvedValueOnce({ code: 200, data: {
+    publicationId, items: [emptyItem('100'), emptyItem(warehouseWidgetId)], resourceMetas: [model, updated],
+  } })
+  const renewedTicket = 'r'.repeat(43)
+  release.resources.ticket = renewedTicket
+  await release.fragmentApi!.getDependencies(publicationId, ['100', warehouseWidgetId])
+  expect(transport).toHaveBeenLastCalledWith(expect.stringMatching(/\/dependenciesByinstances$/), expect.objectContaining({
+    data: ['100', warehouseWidgetId], headers: { 'X-Scene-Ticket': renewedTicket },
+  }))
   expect(release.resources.catalog['model-fixed-v2']?.revision).toBe('2')
   expect(release.resources.catalog['model-fixed-v3']?.revision).toBe('3')
-  for (const [url, options] of transport.mock.calls) {
+  for (const [url, options] of transport.mock.calls.slice(0, 3)) {
     expect(url).toMatch(/^https:\/\/publication\.invalid\/admin-api\/dim3d\/scene\/publication\/preview/)
     expect(options).toMatchObject({ method: 'POST', headers: { 'X-Scene-Ticket': ticket }, anonymousPublicPreview: true })
     expect(url).not.toContain(ticket)
   }
+  release.dispose?.()
 })
 
-it.each([{ publicationId: 'PUB-500', resources: [model] }, { publicationId, resources: [model, model] }])(
-  '拒绝不匹配的发布和重复资源键', async (resourceData) => {
-    transport.mockResolvedValueOnce(snapshot).mockResolvedValueOnce({ code: 200, data: resourceData })
-    await expect(loadFixedScenePublication(publicationId, ticket)).rejects.toThrow()
+it.each([
+  { publicationId: 'PUB-500', items: [emptyItem('100')], resourceMetas: [model] },
+  { publicationId, items: [emptyItem('100')], resourceMetas: [model, model] },
+  { publicationId, items: [emptyItem('101')], resourceMetas: [] },
+])('拒绝发布不匹配、重复资源键或越界实例，失败不污染资源目录', async (data) => {
+    initialReplies()
+    const release = await loadFixedScenePublication(publicationId, ticket)
+    transport.mockResolvedValueOnce({ code: 200, data })
+    await expect(release.fragmentApi!.getDependencies(publicationId, ['100'])).rejects.toThrow()
+    expect(Object.keys(release.resources.catalog)).toEqual([])
+    release.dispose?.()
+  },
+)
+
+it('关页取消尚未完成的基础包和实例请求', async () => {
+  const close = new AbortController()
+  transport.mockImplementation(async (_url, opts) => {
+    await new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(new Error('请求取消')), { once: true }))
+  })
+  const startup = loadFixedScenePublication(publicationId, ticket, close.signal)
+  close.abort()
+  await expect(startup).rejects.toThrow('请求取消')
+  expect(transport.mock.calls.every(([, options]) => options.signal.aborted)).toBe(true)
+})
+
+it('旧票据与续期竞态只重试当前批，当前票据拒绝后通知释放会话', async () => {
+  initialReplies()
+  const invalidatePreview = vi.fn()
+  const release = await loadFixedScenePublication(publicationId, ticket, undefined, invalidatePreview)
+  let rejectOld: (error: unknown) => void = () => {}
+  transport.mockImplementationOnce(() => new Promise((_, reject) => { rejectOld = reject }))
+  transport.mockResolvedValueOnce({ code: 200, data: { publicationId, items: [emptyItem('100')], resourceMetas: [] } })
+  const request = release.fragmentApi!.getDependencies(publicationId, ['100'])
+  release.resources.ticket = 'r'.repeat(43)
+  rejectOld({ status: 401 })
+  await expect(request).resolves.toMatchObject({ code: 200 })
+  expect(invalidatePreview).not.toHaveBeenCalled()
+  transport.mockRejectedValueOnce({ status: 401 })
+  await expect(release.fragmentApi!.getDependencies(publicationId, ['100'])).rejects.toMatchObject({ status: 401 })
+  expect(invalidatePreview).toHaveBeenCalledTimes(1)
+  release.dispose?.()
+})
+
+it.each(['dataBindings', 'behaviors', 'deviceBindings'] as const)(
+  '拒绝归属其他实例的 %s，即使该实例也在同一批内',
+  async (field) => {
+    initialReplies()
+    const release = await loadFixedScenePublication(publicationId, ticket)
+    // 条目编号与业务记录的拥有者必须一致，否则同批组装会把配置装到另一实例。
+    transport.mockResolvedValueOnce({ code: 200, data: {
+      publicationId,
+      items: [{
+        ...emptyItem('100'),
+        [field]: [JSON.stringify({ owner: { domain: 'threeD', ownerType: 'instance', instanceId: '101' } })],
+      }, emptyItem('101')],
+      resourceMetas: [model],
+    } })
+    await expect(release.fragmentApi!.getDependencies(publicationId, ['100', '101']))
+      .rejects.toThrow('固定发布实例的依赖条目归属不一致')
+    expect(Object.keys(release.resources.catalog)).toEqual([])
+    release.dispose?.()
   },
 )
 

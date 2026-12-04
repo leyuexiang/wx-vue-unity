@@ -71,6 +71,8 @@ export interface UnitySessionInitializeResponse {
 
 export interface UnitySceneSnapshotDto {
   vegetation?: VegetationSystemDefinition | null
+  /** 固定发布以轻量模型外壳开启播放器驱动的驻留协商。 */
+  publicationStreaming?: true
   sceneId: string
   revisionNo: number
   sceneType: 'local3d' | 'gis'
@@ -80,6 +82,27 @@ export interface UnitySceneSnapshotDto {
   geospatial?: UnityGeospatialScene
   streaming?: SceneStreamingConfig
   camera?: UnityCameraConfig
+}
+
+export interface UnityPublicationStreamingDelta {
+  activateInstanceIds: string[]
+  /** 相机范围外的实例退出显示。旧播放器仍将此字段解释为卸载。 */
+  releaseInstanceIds: string[]
+  /** 请求分别确认显隐和真实挂载，兼容只返回挂载、卸载回执的旧播放器。 */
+  reportVisibilityChanges?: true
+  pinInstanceIds?: string[]
+  ticket: string
+  catalog: NonNullable<UnitySessionInitializePayload['publicationResources']>['catalog']
+}
+
+export interface UnityPublicationStreamingReceipt {
+  mountedInstanceIds: string[]
+  unmountedInstanceIds: string[]
+  /** 已有实例的显示状态变化，均无需重新安装业务依赖。 */
+  shownInstanceIds?: string[]
+  hiddenInstanceIds?: string[]
+  failedInstanceIds?: string[]
+  skippedInstanceIds?: string[]
 }
 
 export interface UnityCameraState extends UnityCameraConfig {
@@ -130,6 +153,7 @@ export type UnityEditorMethod =
   | 'editor.v1.weather.getState'
   | 'editor.v1.session.initialize'
   | 'editor.v1.scene.loadDraft'
+  | 'editor.v1.scene.applyStreamingDelta'
   | 'editor.v1.scene.pickWorldPosition'
   | 'editor.v1.scene.clear'
   | 'editor.v1.object.create'
@@ -179,6 +203,7 @@ export type UnityEditorEventType =
   | 'editor.v1.runtime.ready'
   | 'editor.v1.scene.progress'
   | 'editor.v1.scene.loaded'
+  | 'editor.v1.scene.streamingCandidates'
   | 'editor.v1.scene.failed'
   | 'editor.v1.selection.changed'
   | 'editor.v1.object.interaction'

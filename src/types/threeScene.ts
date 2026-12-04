@@ -168,6 +168,8 @@ export type ImageModel = {
   name: string
   type: string
   modelType: DRAG_MODEL_ENUM.Image
+  /** 结构化看板复用图片拖拽入口，普通图片省略此字段。 */
+  componentKind?: 'billboard'
   icon: string
   defaultImagePath: string
   color?: string

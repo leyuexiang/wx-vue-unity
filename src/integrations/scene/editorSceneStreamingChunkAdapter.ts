@@ -137,13 +137,14 @@ export const ensureEditorSceneStreamingChunks = (scene: SceneDefinition): SceneD
 /**
  * 编辑器内可进入平台流式调度的对象。
  *
- * 这里覆盖资源模型和本地三维场景基础几何体：前者沿用 GLB / GLTF 的资产索引，后者依赖对象
+ * 这里覆盖受控播放器模型、通用模型及本地三维基础几何体：前者沿用稳定资产索引，几何体依赖对象
  * 自身的稳定 ID。GIS 基础几何体仍由 Cesium 常驻渲染，不进入该区块链路；图片、标注、图层和
  * 场景特效同样不纳入加载预算。
  */
 const isStreamableEditorObject = (object: SceneObject, sceneType: SceneDefinition['type']): boolean =>
   (sceneType === 'local3d' && object.type === 'primitive') ||
-  (object.type === 'model' && (object.asset?.kind === 'glb' || object.asset?.kind === 'gltf'))
+  (object.type === 'model' &&
+    (object.asset?.kind === 'unity-model' || object.asset?.kind === 'glb' || object.asset?.kind === 'gltf'))
 
 /**
  * 判断两个可序列化包围体是否完全一致。

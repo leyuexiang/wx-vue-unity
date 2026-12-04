@@ -272,9 +272,9 @@ export const billboardComponentDataList = [
         modelType: DRAG_MODEL_ENUM.Image,
         /** 默认 Logo 属于前端构建资源，不进入 dependencies.resources 或对象存储接口。 */
         builtinResourceKey: BUILTIN_SCENE_RESOURCE_KEY.BILLBOARD_LOGO,
-        // 只更新面板预览为 Figma 透明 PNG，不影响运行时 CanvasTexture 看板绘制。
+        // 组件面板缩略图和看板默认正文图片各自使用固定图源。
         icon: figmaComponentPreviewIcons.VBillboard,
-        /** 旧 Sprite 创建器的可见兜底图；后续 CanvasTexture 看板绘制完成后由 Runtime 覆盖。 */
+        /** 拖入后写入看板默认图片块，发布包通过内置资源键恢复。 */
         defaultImagePath: new URL(`../assets/images/logo.png`, import.meta.url).href,
       },
       {

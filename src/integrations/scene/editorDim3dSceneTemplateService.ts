@@ -2,7 +2,10 @@ import type { LegacyScenePanelStateProvider } from './editorSceneSettingsAdapter
 import type { SceneDefinition } from '@/scene-platform'
 import type { SceneSaveEdits } from '@/scene-platform/core/sceneSaveEdits'
 import type { WidgetSceneFragment } from './widgetRuntime/widgetSceneFragment'
-import { captureEditorSceneDefinitionSnapshot } from './editorSceneSaveAdapter'
+import {
+  captureEditorSceneDefinitionSnapshot,
+  synchronizeEditorSceneSnapshot,
+} from './editorSceneSaveAdapter'
 import { getActiveSceneViewportHost } from './editorScenePlatformHost'
 import {
   createSceneFourPackageDocuments,
@@ -156,11 +159,16 @@ export const saveActiveEditorSceneAsTemplate = async (
   options: SaveEditorSceneAsTemplateOptions = {},
 ) => {
   const host = options.scene === undefined ? getActiveSceneViewportHost() : null
-  const deletedObjectIds = host ? new Set(host.getStore().getDeletedObjectIds()) : undefined
-  const editedHierarchyIds = host ? new Set(host.getStore().getHierarchyEditedIds()) : undefined
-  const saveEdits = host?.getStore().captureSaveEdits()
   const sourceId = options.scene?.id ?? host?.getStore().getScene().id
   const original = sourceId ? captureOriginalScenePackages(sourceId) : null
+  // 与普通保存使用相同的引擎同步边界，刚结束的拖拽和相机调整可直接进入模板。
+  const camera = host && sourceId ? await synchronizeEditorSceneSnapshot(host, sourceId) : undefined
+  const deletedObjectIds = host ? new Set(host.getStore().getDeletedObjectIds()) : undefined
+  const editedHierarchyIds = host ? new Set(host.getStore().getHierarchyEditedIds()) : undefined
+  const edits = host?.getStore().captureSaveEdits()
+  const saveEdits = camera && edits
+    ? { ...edits, domains: new Set([...(edits.domains ?? []), 'camera'] as const) }
+    : edits
   const usesUnity = host?.getRuntime().id.startsWith('unity-')
   const scene = await captureEditorSceneDefinitionSnapshot({
     scene: options.scene,
@@ -171,7 +179,7 @@ export const saveActiveEditorSceneAsTemplate = async (
     ...(Object.prototype.hasOwnProperty.call(options, 'sceneGlobalState')
       ? { sceneGlobalState: options.sceneGlobalState }
       : {}),
-  })
+  }, camera)
   const editableTransformIds = usesUnity
     ? new Set(scene.objects.filter(object => !isUnityDeferredObject(object)).map(object => object.id))
     : undefined

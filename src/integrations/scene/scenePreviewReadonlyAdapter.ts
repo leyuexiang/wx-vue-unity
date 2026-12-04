@@ -1,6 +1,9 @@
 import type renderModel from '@/utils/renderScene'
 import type { RenderSceneStoreBridge } from '@/utils/renderScene'
-import { createLegacySceneInteractionActionRuntimePort } from '@/integrations/scene/editorSceneInteractionActionRuntime'
+import {
+  createLegacySceneInteractionActionRuntimePort,
+  type EditorSceneInteractionActionRuntimePort,
+} from '@/integrations/scene/editorSceneInteractionActionRuntime'
 import {
   getWidgetEventRuntimeService,
   type WidgetEventRuntimePort,
@@ -40,13 +43,13 @@ export const createReadonlyPreviewWidgetRuntimePort = (
   activateWidgets?: (widgetIds: readonly string[]) => Promise<void>,
   activateWidgetGroups?: (groupIds: readonly string[]) => Promise<void>,
   prepareSceneObjects?: WidgetRuntimePort['prepareSceneObjects'],
+  publicationActions?: EditorSceneInteractionActionRuntimePort | null,
 ): WidgetRuntimePort => {
   /**
-   * 发布页不能读取编辑器 Store 中的 sceneApi。
-   * 这里把发布 renderScene 的 getter 注入动作端口，使二维点击、状态规则中的高亮、相机和显隐
-   * 始终作用于当前预览实例；端口本身不写编辑器 Store，仍保持只读边界。
+   * 固定发布的二维事件与三维事件共用当前播放器，普通二维发布继续使用现有兼容动作。
+   * 固定发布动作由会话控制器释放，兼容动作由二维端口释放。
    */
-  const actionRuntime = createLegacySceneInteractionActionRuntimePort({ getSceneApi })
+  const actionRuntime = publicationActions ?? createLegacySceneInteractionActionRuntimePort({ getSceneApi })
   /**
    * 发布页没有编辑器 Store 场景实例，不能把二维状态规则再交给旧 statusEventModules。
    * 单独按帧合并可保留连续输入不重复全量执行的性能特性，并确保动作绑定当前预览实例。
@@ -87,7 +90,7 @@ export const createReadonlyPreviewWidgetRuntimePort = (
       getSceneApi()?.transformControlsModules.clearCurrentSelection()
     },
     dispose: () => {
-      actionRuntime.dispose?.()
+      if (!publicationActions) actionRuntime.dispose?.()
       if (!widgetStatusFrame) return
 
       cancelAnimationFrame(widgetStatusFrame)

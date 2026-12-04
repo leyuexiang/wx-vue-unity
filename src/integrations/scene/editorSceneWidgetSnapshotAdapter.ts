@@ -161,7 +161,9 @@ export const applyEditorWidgetSceneFragment = async (
 export const appendEditorWidgetSceneFragment = async (
   scene: SceneDefinition,
   appendFragment?: EditorWidgetSceneFragmentApplier,
+  isActive?: () => boolean,
 ) => {
+  if (isActive && !isActive()) return
   const fragment = resolveEditorWidgetSceneFragment(scene)
   if (appendFragment) {
     await appendFragment(fragment)
@@ -169,5 +171,7 @@ export const appendEditorWidgetSceneFragment = async (
   }
 
   const { appendWidgetSceneFragment } = await import('./widgetRuntime/widgetSceneFragment')
+  // 发布页可能在加载组件安装模块期间退出，过期片段不能追加到下一场景。
+  if (isActive && !isActive()) return
   await appendWidgetSceneFragment(fragment)
 }

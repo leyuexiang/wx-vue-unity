@@ -12,7 +12,8 @@ import type { EditorCreationModel } from '@/integrations/scene/editorCreationRou
 import { createEditorUnityObject } from '@/integrations/scene/editorUnityCreationAdapter'
 import { clearEditorSceneSelection } from '@/integrations/scene/editorSceneSelectionAdapter'
 import { copyEditorSceneSubtrees } from '@/integrations/scene/editorSceneSubtreeCopy'
-import { shouldDuplicateEditorSceneObjectByKeyboard } from '@/integrations/scene/editorSceneObjectMutationAdapter'
+import { deleteEditorSceneSubtrees } from '@/integrations/scene/editorSceneSubtreeDeletion'
+import { shouldDeleteEditorSceneObjectByKeyboard, shouldDuplicateEditorSceneObjectByKeyboard } from '@/integrations/scene/editorSceneObjectMutationAdapter'
 import { calculateSceneStageLayout } from '@/utils/sceneStage'
 import { loadEditorSceneDefinition, loadEditorSceneDefinitionIntoHost } from '@/integrations/scene/editorSceneLoadAdapter'
 import { ensureEditorGisDefaultImageryLayer } from '@/integrations/scene/editorGisDefaultLayerAdapter'
@@ -275,6 +276,31 @@ const duplicateSelection = (event: KeyboardEvent, activeHost: ViewportHost) => {
   }
 }
 
+/** 捕获阶段先处理三维删除，画布和结构树共用当前场景仓库中的选中节点。 */
+const handleDeleteSceneObjectKey = (event: KeyboardEvent) => {
+  if (event.key !== 'Delete' || event.defaultPrevented || disposed || !host || loading.value ||
+    props.sceneLockLost || isWidgetPreview() || editorSceneOperation.value) return
+  if (!shouldDeleteEditorSceneObjectByKeyboard({
+    key: event.key, target: event.target, composing: event.isComposing,
+    ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey,
+  }) || event.shiftKey) return
+
+  const activeHost = host
+  const store = activeHost.getStore()
+  const objectId = store.getSelectedObjectId()
+  if (!objectId || store.getScene().settings.readOnly || widgetStore.currentWidgetsIds?.length) return
+
+  // 消费已命中的快捷键，避免播放器或二维部件再次处理。多选需包含主选中节点，防止误删旧选择。
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.repeat) return
+  const selection = sceneObjectSelection?.value
+  const ids = selection?.has(objectId) ? [...selection] : [objectId]
+  void deleteEditorSceneSubtrees(activeHost, ids).catch((error) => {
+    if (!disposed && host === activeHost) ElMessage.warning(error instanceof Error ? error.message : '无法删除所选节点')
+  })
+}
+
 /** 文本输入不抢占快捷键；选中组件的编辑事务继续交给来源仓库记录唯一历史。 */
 const handleKey = (event: KeyboardEvent) => {
   // 门禁期间不允许快捷键穿插历史，否则创建失败补偿可能撤销到用户的其他操作。
@@ -308,6 +334,7 @@ onMounted(async () => {
   eventBus?.on(MITT_ON_KEY_ENUM.MODEL_DRAG_CANCEL, cancelDrag)
   eventBus?.on(MITT_ON_KEY_ENUM.TEMPLATE_DRAG_START, startTemplateDrag)
   eventBus?.on(MITT_ON_KEY_ENUM.TEMPLATE_DRAG_CANCEL, cancelDrag)
+  window.addEventListener('keydown', handleDeleteSceneObjectKey, true)
   window.addEventListener('keydown', handleKey)
   observer = new ResizeObserver(refreshLayout)
   if (viewport.value) observer.observe(viewport.value)
@@ -417,6 +444,7 @@ onBeforeUnmount(() => {
   stopChunkProjection()
   observer?.disconnect()
   cancelAnimationFrame(layoutFrame)
+  window.removeEventListener('keydown', handleDeleteSceneObjectKey, true)
   window.removeEventListener('keydown', handleKey)
   eventBus?.off(MITT_ON_KEY_ENUM.MODEL_DRAG_START, startDrag)
   eventBus?.off(MITT_ON_KEY_ENUM.MODEL_DRAG_CANCEL, cancelDrag)

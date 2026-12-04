@@ -30,6 +30,8 @@ export interface SceneRuntimeFragmentLoaderOptions {
   /** 发布接口返回的不可变 publicationId，禁止传入草稿 sceneId。 */
   publicationId: string
   maxBatchSize?: number
+  /** 大场景首屏按有限并行度读取依赖，避免一次性占满播放器和图片的请求通道。 */
+  maxConcurrentBatches?: number
   api?: Partial<SceneRuntimeFragmentLoaderApi>
 }
 
@@ -142,22 +144,6 @@ const assertSuccess = (response: { code?: number; msg?: string }, label: string)
   }
 }
 
-const indexFragments = (
-  fragments: readonly Dim3dPublishedFragment[],
-  label: string,
-  publicationId: string,
-): Map<string, Dim3dParsedPublishedFragment> => {
-  const index = new Map<string, Dim3dParsedPublishedFragment>()
-  fragments.forEach((fragment, itemIndex) => {
-    const parsed = parseFragment(fragment, `${label}[${itemIndex}]`, publicationId)
-    if (index.has(parsed.fragmentKey!)) {
-      throw new Error(`${label} 存在重复 fragmentKey：${parsed.fragmentKey}`)
-    }
-    index.set(parsed.fragmentKey!, parsed)
-  })
-  return index
-}
-
 /**
  * 判断实例依赖逐项结果是否明确失败。
  *
@@ -219,6 +205,7 @@ export const createSceneRuntimeFragmentLoader = (
   const publicationId = options.publicationId.trim()
   if (!publicationId) throw new Error('publicationId 必须是非空字符串。')
   const batchSize = Math.max(1, Math.floor(options.maxBatchSize ?? DEFAULT_BATCH_SIZE))
+  const concurrency = Math.max(1, Math.floor(options.maxConcurrentBatches ?? Infinity))
   const api: SceneRuntimeFragmentLoaderApi = {
     getSceneBasic: getDim3dPublishedSceneBasic,
     getThreeD: getDim3dPublishedThreeD,
@@ -252,11 +239,20 @@ export const createSceneRuntimeFragmentLoader = (
   ): Promise<readonly Dim3dParsedPublishedFragment[]> => {
     const unique = normalizeKeys(keys)
     const missing = unique.filter((key) => !loaded.has(key) && !inflight.has(key))
-    const running = unique.filter((key) => inflight.has(key)).map((key) => inflight.get(key)!)
+    // 同批实例映射到同一 Promise，合并已运行任务避免对同一批结果重复展开。
+    const running = [...new Set(unique.flatMap((key) => {
+      const task = inflight.get(key)
+      return task ? [task] : []
+    }))]
     if (missing.length) {
       const requestGeneration = generation
       const task = (async () => {
-        const responses = await Promise.all(chunk(missing, batchSize).map((part) => request(part)))
+        const batches = chunk(missing, batchSize)
+        const responses: Dim3dPublishedFragmentListResponse[] = []
+        for (let offset = 0; offset < batches.length; offset += concurrency) {
+          if (requestGeneration !== generation || disposed) throw new Error('运行态分片请求已失效。')
+          responses.push(...await Promise.all(batches.slice(offset, offset + concurrency).map(request)))
+        }
         const received = responses.flatMap((response) => {
           assertSuccess(response, label)
           return response.data ?? []
@@ -265,7 +261,8 @@ export const createSceneRuntimeFragmentLoader = (
           parseFragment(fragment, `${label}[${index}]`, publicationId),
         )
         if (requestGeneration !== generation || disposed) throw new Error('运行态分片请求已失效。')
-        indexFragments(parsed, label, publicationId)
+        const uniqueFragmentKeys = new Set(parsed.map((fragment) => fragment.fragmentKey))
+        if (uniqueFragmentKeys.size !== parsed.length) throw new Error(`${label} 存在重复 fragmentKey。`)
         if (!resolveRequestKeys) {
           parsed.forEach((fragment) => cache.set(fragment.fragmentKey!, fragment))
           // 资源地址解析结果按资源键缓存；接口未返回逐项归属时保留整批结果供本会话复用。

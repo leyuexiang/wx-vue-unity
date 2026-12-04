@@ -60,14 +60,8 @@ import { sceneMediaServerKey } from '@/integrations/scene/useSceneMediaServer'
 // 路径别名导入由 TypeScript 与 Vite 统一解析；不保留 .ts 扩展名，避免 NodeNext 模块解析规则报错。
 import type renderScene from '@/utils/renderScene'
 import { useSceneWidgetStore } from '@/stores/sceneEditStore'
-import {
-  type SceneRuntime,
-  type SceneType,
-} from '@/scene-platform'
-import { INTERACTIVE_EVENT_ENUM } from '@/enums/scenePanelEnum'
-import { evaluateConditionBlock } from '@/utils/renderScene/conditionRuntime'
-import { getStagePointerCoordinate } from '@/utils/renderScene/pointerCoordinate'
-import { createEditorSceneInteractionActionRuntimePort } from '@/integrations/scene/editorSceneInteractionActionRuntime'
+import type { SceneType } from '@/scene-platform'
+import type { EditorSceneInteractionActionRuntimePort } from '@/integrations/scene/editorSceneInteractionActionRuntime'
 import { useRoute } from 'vue-router'
 import Loading from '@/components/Loading/index.vue'
 import LayerDOM from '@/views/sceneEdit/SceneCenter/SceneCanvas/LayerDOM/index.vue'
@@ -140,12 +134,12 @@ const stageLayout = reactive({
 let resizeObserver: ResizeObserver | null = null
 let previewRuntimeController: ScenePreviewRuntimeController | null = null
 let previewClosed = false
+const previewCloseController = new AbortController()
 const firstPerson = useFirstPersonPreview()
 const {
   object: firstPersonObject, active: firstPersonActive, pending: firstPersonPending,
   message: firstPersonMessage, toggle: toggleFirstPerson,
 } = firstPerson
-let stopPreviewGisObjectInteraction: (() => void) | null = null
 let previewTicketRefresher: ScenePreviewTicketRefresher | null = null
 /** 加密预览续期凭据只保留在当前页面内存，卸载时立即清除。 */
 let previewTicketRefreshPassword = ''
@@ -239,6 +233,7 @@ const registerPreviewWidgetPorts = (
   activateWidgetGroups: (groupIds: readonly string[]) => Promise<void>,
   // 二维和三维来源共用当前发布控制器的目标就绪屏障。
   prepareSceneObjects: ScenePreviewRuntimeController['prepareSceneObjects'],
+  publicationActions: EditorSceneInteractionActionRuntimePort | null,
 ) => {
   /**
    * 发布页统一注册只读端口。
@@ -251,30 +246,28 @@ const registerPreviewWidgetPorts = (
       activateWidgets,
       activateWidgetGroups,
       prepareSceneObjects,
+      publicationActions,
     ),
   )
   setWidgetCommandPort(createReadonlyPreviewWidgetCommandPort())
   setWidgetOverlayHostPort(createReadonlyPreviewWidgetOverlayHostPort(() => renderSceneApi))
 }
 
-/** 二维预览无三维拾取入口；三维事件将在 Unity 适配阶段绑定。 */
-const registerPreviewGisObjectInteraction = (
-  _runtime: SceneRuntime, _controller: ScenePreviewRuntimeController,
-  _renderSceneApi: renderScene | null, _runtimeElement: HTMLElement,
-): (() => void) => () => undefined
-
 /**
- * 旧预览模块会异步加载数据源、远程请求和打点派生对象。
- * 二维状态规则必须等该流程完成后再首轮结算，否则规则可能读取到未初始化的运行时值；
- * 卸载后 `resetWidgetRuntimePorts` 会恢复空端口，因此迟到回调不会继续引用旧预览实例。
+ * 等二维层进入预览并完成兼容数据初始化，再启用三维事件并启动两类初始状态规则。
+ * 端口变更或页面关闭后，迟到的初始化回调不再执行规则。
  */
-const enterPreviewAndExecuteWidgetStatus = () => {
+const enterPreviewAndExecuteStatus = (controller: ScenePreviewRuntimeController) => {
   const overlayHostPort = getWidgetOverlayHostPort()
   void Promise.resolve(overlayHostPort.enterPreview())
-    .then(() => {
+    .then(async () => {
+      if (previewRuntimeController !== controller || getWidgetOverlayHostPort() !== overlayHostPort) return
       const widgetRuntimePort = getWidgetRuntimePort()
       if (widgetRuntimePort.isPreview()) {
-        widgetRuntimePort.executeAllStatusEvents()
+        await controller.startObjectPreview()
+        if (previewRuntimeController === controller && getWidgetRuntimePort() === widgetRuntimePort) {
+          widgetRuntimePort.executeAllStatusEvents()
+        }
       }
     })
     .catch((error) => {
@@ -283,7 +276,7 @@ const enterPreviewAndExecuteWidgetStatus = () => {
        * 页面卸载后端口会被 resetWidgetRuntimePorts 替换，迟到失败无需再次访问旧实例或输出误导日志；
        * 有效端口的预览状态与三维资源已由只读适配器完成回滚。
        */
-      if (getWidgetOverlayHostPort() !== overlayHostPort) return
+      if (previewRuntimeController !== controller || getWidgetOverlayHostPort() !== overlayHostPort) return
       appLogger.error('ScenePreview', '初始化预览数据失败，已退出预览态', error)
     })
 }
@@ -329,8 +322,14 @@ const mountSceneDefinitionPreview = async (
         mode: 'webgpu',
         webBootstrapUrl: unityRenderConfig.webgpu.bootstrapUrl,
         publicationResources: fixedResources,
+        publicationStreaming: Boolean(fixed.fragmentApi),
         getHost: () => null,
-        onStatus: () => undefined,
+        onStatus: (message) => {
+          // 分批激活失败会自动重试，保留播放器报告供发布验收定位。
+          if (message.includes('按需加载失败') || message.includes('缺少冻结')) {
+            appLogger.warn('ScenePreview', message)
+          }
+        },
       }),
       getIotPublicationAccess: () => {
         const current = authContext.get()
@@ -384,13 +383,7 @@ const mountSceneDefinitionPreview = async (
     controller.activateWidgets,
     controller.activateWidgetGroups,
     controller.prepareSceneObjects,
-  )
-  stopPreviewGisObjectInteraction?.()
-  stopPreviewGisObjectInteraction = registerPreviewGisObjectInteraction(
-    result.runtime,
-    controller,
-    renderSceneApi,
-    runtimeElement,
+    result.actionRuntime,
   )
   renderSceneApi?.transformControlsModules.setIsPreviewScene(true)
   /**
@@ -398,7 +391,9 @@ const mountSceneDefinitionPreview = async (
    */
   if (firstPersonObject.value) await firstPerson.setActive(true)
   if (previewClosed || previewRuntimeController !== controller) return false
-  enterPreviewAndExecuteWidgetStatus()
+  // 摄像机视角确定后才使用播放器缓冲的候选。远处模型不阻塞首屏二维交互。
+  if (result.runtime instanceof UnityEditorSceneRuntime) result.runtime.startPublishedObjectStreaming()
+  enterPreviewAndExecuteStatus(controller)
 
   previewTicketRefresher?.stop()
   previewTicketRefresher = session ? createScenePreviewTicketRefresher(session, {
@@ -473,8 +468,28 @@ const openPreview = async (password?: string) => {
       }
     }
     if (!unityRenderConfig.webgpu.bootstrapUrl) throw new Error('固定发布的 Unity WebGPU 播放器尚未配置。')
-    const fixed = await loadFixedScenePublication(fixedId, password)
-    if (previewClosed) return
+    const expireCurrentPublication = () => {
+      if (previewClosed || previewAccessState.value !== 'ready') return
+      // 主动撤销和自然过期共用释放流程，手动输入票据的会话也能在接口拒绝时停止展示。
+      stopManagedTicketRenewal?.()
+      stopManagedTicketRenewal = undefined
+      firstPerson.reset()
+      getWidgetOverlayHostPort().exitPreview()
+      previewRuntimeController?.dispose()
+      previewRuntimeController = null
+      resetWidgetRuntimePorts()
+      // 空恢复同步推进安装代次，阻止旧发布仍在安装的组件重新写回。
+      void sceneWidgetStore.loadSavedWidgets([], [])
+      previewAccessState.value = 'need-ticket'
+      previewAccessMessage.value = '访问凭证已失效，请重新获取或输入有效凭证。'
+    }
+    const fixed = await loadFixedScenePublication(
+      fixedId, password, previewCloseController.signal, expireCurrentPublication,
+    )
+    if (previewClosed) {
+      fixed.dispose?.()
+      return
+    }
     if (!await mountSceneDefinitionPreview(fixedId, runtimeElement, undefined, fixed)) {
       throw new Error('固定发布没有可用的场景内容。')
     }
@@ -483,13 +498,7 @@ const openPreview = async (password?: string) => {
     stopManagedTicketRenewal?.()
     if (managedTicket) stopManagedTicketRenewal = renewManagedPreviewTicket(managedTicket, {
       onTicket: ticket => { fixed.resources.ticket = ticket.token },
-      onExpired: () => {
-        // 续期失败时中止当前运行态，不能继续展示为具有有效访问权限。
-        previewRuntimeController?.dispose()
-        previewRuntimeController = null
-        previewAccessState.value = 'need-ticket'
-        previewAccessMessage.value = '访问凭证已到期，请重新获取或输入有效凭证。'
-      },
+      onExpired: expireCurrentPublication,
     })
     return
   }
@@ -505,8 +514,6 @@ const openPreview = async (password?: string) => {
   previewRuntimeController?.dispose()
   previewTicketRefresher?.stop()
   previewTicketRefresher = null
-  stopPreviewGisObjectInteraction?.()
-  stopPreviewGisObjectInteraction = null
   previewRuntimeController = null
   previewMediaServerId.value = null
   let resolved = await resolveScenePreviewSession(
@@ -593,6 +600,7 @@ const submitPreviewPassword = async () => {
     await openPreview(password)
   if (previewAccessState.value === 'ready') previewPassword.value = ''
   } catch (error) {
+    if (previewClosed) return
     if (getFixedPublicationId()) {
       previewPassword.value = ''
       previewAccessState.value = 'need-ticket'
@@ -622,6 +630,7 @@ onMounted(async () => {
   try {
     await openPreview()
   } catch (error) {
+    if (previewClosed) return
     if (isScenePreviewAuthenticationError(error) && redirectScenePreviewToTenantLogin()) return
     previewAccessState.value = 'error'
     previewAccessMessage.value = error instanceof Error ? error.message : '预览加载失败。'
@@ -633,18 +642,18 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   previewClosed = true
+  previewCloseController.abort()
   window.removeEventListener('pagehide', clearPreviewAuthOnExit)
   window.removeEventListener('beforeunload', clearPreviewAuthOnExit)
   resizeObserver?.disconnect()
   resizeObserver = null
   getWidgetOverlayHostPort().exitPreview()
-  stopPreviewGisObjectInteraction?.()
-  stopPreviewGisObjectInteraction = null
   previewRuntimeController?.dispose()
   previewRuntimeController = null
   clearPreviewAuthOnExit()
   previewRuntimeType.value = null
   resetWidgetRuntimePorts()
+  void sceneWidgetStore.loadSavedWidgets([], [])
 })
 
 watch(

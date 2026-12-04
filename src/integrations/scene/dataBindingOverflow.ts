@@ -1,9 +1,5 @@
-/**
- * 服务端保存会只保留 dependencies.dataBindings 的前 150 条，并可能把截断结果写成非法 JSON。
- * 多出来的绑定改放在 sceneJson.metadata，这个字段会按原文保留；加载时再按拥有者合并回来。
- */
+/** 旧服务把超出上限的绑定镜像存于场景元数据。现有合同只在依赖包持久化绑定。 */
 export const DATA_BINDING_OVERFLOW_METADATA_KEY = 'dataBindingOverflow'
-export const SERVER_PERSISTED_DATA_BINDING_LIMIT = 150
 const LEGACY_PROBE_METADATA_KEY = '__bindingProbe'
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -35,17 +31,25 @@ interface OverflowSceneDocuments {
   dependencies: { dataBindings: unknown[] }
 }
 
-/** 把服务端会丢掉的绑定尾部写入场景元数据，并清掉一次性探测字段。 */
-export const attachDataBindingOverflow = <T extends OverflowSceneDocuments>(documents: T): T => {
+/** 旧镜像仅补齐未保存的绑定。重复编号以依赖包中的首次记录为准，编号作用域包含拥有者。 */
+export const normalizeSceneDataBindings = <T extends OverflowSceneDocuments>(documents: T): T => {
   const metadata = { ...documents.scene.metadata }
+  const legacy = metadata[DATA_BINDING_OVERFLOW_METADATA_KEY]
+  delete metadata[DATA_BINDING_OVERFLOW_METADATA_KEY]
   delete metadata[LEGACY_PROBE_METADATA_KEY]
-  const bindings = documents.dependencies.dataBindings
-  if (bindings.length > SERVER_PERSISTED_DATA_BINDING_LIMIT) {
-    metadata[DATA_BINDING_OVERFLOW_METADATA_KEY] = bindings.slice(
-      SERVER_PERSISTED_DATA_BINDING_LIMIT,
-    )
-  } else {
-    delete metadata[DATA_BINDING_OVERFLOW_METADATA_KEY]
+  const bindings: unknown[] = []
+  const seen = new Set<string>()
+  for (const binding of documents.dependencies.dataBindings) {
+    const identity = dataBindingIdentity(binding)
+    if (identity && seen.has(identity)) continue
+    if (identity) seen.add(identity)
+    bindings.push(binding)
+  }
+  if (Array.isArray(legacy)) for (const binding of legacy) {
+    const identity = dataBindingIdentity(binding)
+    if (!identity || seen.has(identity)) continue
+    seen.add(identity)
+    bindings.push(binding)
   }
   return {
     ...documents,
@@ -53,6 +57,7 @@ export const attachDataBindingOverflow = <T extends OverflowSceneDocuments>(docu
       ...documents.scene,
       metadata,
     },
+    dependencies: { ...documents.dependencies, dataBindings: bindings },
   }
 }
 

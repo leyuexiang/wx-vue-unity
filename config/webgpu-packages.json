@@ -2,6 +2,6 @@
   "active": "development",
   "packages": {
     "stable": "unity-web/player",
-    "development": "unity-web-development/candidates/china-map-20261130/player"
+    "development": "unity-web-development/player"
   }
 }

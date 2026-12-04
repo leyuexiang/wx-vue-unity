@@ -15,6 +15,8 @@ import {
 export interface EditorSceneInteractionActionRuntimePort {
   /** 端口销毁或宿主被替换后返回 false，供等待中的动作及时结束。 */
   isActive?: () => boolean
+  /** 二维规则用该入口读取当前会话的三维属性，包括事件改变的临时显隐。 */
+  getSceneObject?: SceneStore['getObject']
   dispose?: () => void
   executeActionList: (
     actions: ActionItem[],
@@ -27,6 +29,10 @@ export interface EditorSceneInteractionActionRuntimeOptions {
   /** 计时动作按领域实例编号监听场景与配置变化。 */
   getSceneStore?: () => SceneStore | null
   getSceneApi?: () => InteractionActionExecutionContext['sceneApi']
+  /** 条件求值可读取当前运行态对象，延时动作仍使用领域仓库校验配置。 */
+  getSceneObject?: SceneStore['getObject']
+  /** 当前会话可将引擎确认后的显隐同步给三维状态规则。 */
+  onSceneObjectVisibilityChanged?: InteractionActionExecutionContext['onSceneObjectVisibilityChanged']
   isActive?: () => boolean
 }
 
@@ -44,6 +50,7 @@ export const createEditorSceneInteractionActionRuntimePort = (
 
   return {
     isActive: isPortActive,
+    getSceneObject: options.getSceneObject,
     dispose: () => {
       disposed = true
       delayController?.abort()
@@ -69,6 +76,8 @@ export const createEditorSceneInteractionActionRuntimePort = (
           sceneStore: options.getSceneStore?.() ?? context?.sceneStore,
           delaySignals: [...(context?.delaySignals ?? []), delayController.signal],
         } : {}),
+        onSceneObjectVisibilityChanged:
+          context?.onSceneObjectVisibilityChanged ?? options.onSceneObjectVisibilityChanged,
         sceneApi,
         sceneRuntime: runtime,
         isActive,

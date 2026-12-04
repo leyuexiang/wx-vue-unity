@@ -123,12 +123,31 @@ const captureEditorSceneDefinitionFromBase = async (
   )
 }
 
+/** 保存和另存模板先结算已提交的引擎变换，再读取同一会话的相机与领域场景。 */
+export const synchronizeEditorSceneSnapshot = async (
+  host: ReturnType<typeof getActiveSceneViewportHost>,
+  sceneId: string,
+) => {
+  const runtime = host?.getRuntime()
+  if (!host || !(runtime instanceof UnityEditorSceneRuntime)) return undefined
+  const store = host.getStore()
+  const isCurrentScene = () =>
+    getActiveSceneViewportHost() === host && store.getScene().id === sceneId
+  await host.getBridge().flush()
+  if (!isCurrentScene()) throw new Error('对象变换所在场景已切换')
+  await runtime.flushTransformCommitsForSave()
+  const camera = runtime.cameraAvailable ? await runtime.controlCamera({ action: 'get' }) : undefined
+  if (!isCurrentScene()) throw new Error('保存快照所属场景已切换')
+  return camera
+}
+
 /**
  * 采集当前编辑器在调用瞬间的不可变持久化快照。
  * 不读取浏览器本地草稿、不调用后端接口，也不修改当前实例场景的保存书签或脏状态。
  */
 export const captureEditorSceneDefinitionSnapshot = async (
   options: CaptureEditorSceneDefinitionOptions = {},
+  camera?: Awaited<ReturnType<typeof synchronizeEditorSceneSnapshot>>,
 ): Promise<SceneDefinition> => {
   const activeHost = getActiveSceneViewportHost()
   const sceneWasReadFromHost = options.scene === undefined
@@ -140,7 +159,10 @@ export const captureEditorSceneDefinitionSnapshot = async (
     options.sceneApi,
     options.runtime ?? getActiveRuntimeForScene(activeHost, scene, sceneWasReadFromHost),
   )
-  return captureEditorSceneDefinitionFromBase(baseSceneSaveSource, options)
+  return captureEditorSceneDefinitionFromBase(camera ? {
+    ...baseSceneSaveSource,
+    settings: captureUnityCameraSettings(baseSceneSaveSource.settings, scene.type, camera),
+  } : baseSceneSaveSource, options)
 }
 
 /**
@@ -172,17 +194,7 @@ export const saveEditorSceneDefinition = async (
 
   const activeRuntime = activeStore ? activeHost?.getRuntime() : undefined
   const originalPackages = captureOriginalScenePackages(saveContext?.sceneId ?? initialScene.id)
-  let camera: Awaited<ReturnType<UnityEditorSceneRuntime['controlCamera']>> | undefined
-  if (activeHost && activeStore && activeRuntime instanceof UnityEditorSceneRuntime) {
-    const isCurrentScene = () =>
-      getActiveSceneViewportHost() === activeHost && activeStore.getScene().id === initialScene.id
-    // 已提交的面板配置先送达播放器。收到松手回传并写入前端后，再读取完整场景快照。
-    await activeHost.getBridge().flush()
-    if (!isCurrentScene()) throw new Error('对象变换所在场景已切换')
-    await activeRuntime.flushTransformCommitsForSave()
-    if (activeRuntime.cameraAvailable) camera = await activeRuntime.controlCamera({ action: 'get' })
-    if (!isCurrentScene()) throw new Error('保存快照所属场景已切换')
-  }
+  const camera = activeStore ? await synchronizeEditorSceneSnapshot(activeHost, initialScene.id) : undefined
 
   const scene = activeStore?.getScene() ?? initialScene
   const baseScene = buildEditorSceneDefinitionBaseSaveSource(

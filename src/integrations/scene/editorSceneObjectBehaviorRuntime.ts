@@ -1,5 +1,5 @@
 import { ACTION_TYPE_ENUM } from '@/enums/scenePanelEnum'
-import type { SceneObject, ViewportHost } from '@/scene-platform'
+import type { SceneObject, SceneStore, ViewportHost } from '@/scene-platform'
 import type { SceneObjectInteractionEvent } from '@/scene-platform/runtime/sceneRuntime'
 import type { ConditionBlokList, InteractionEvent } from '@/types/threeScene'
 import type { ComponentDataConfig } from '@/types/data-config'
@@ -23,8 +23,14 @@ export interface EditorSceneObjectBehaviorRuntime {
   startPreview: () => Promise<void>
   /** 数据刷新写回 Runtime 前叠加预览显隐，避免请求结果覆盖交互动作的临时状态。 */
   applyPreviewOverridesToSceneObject: (object: SceneObject) => SceneObject
+  /** 记录已获引擎确认的临时显隐，二维来源和三维来源共享同一份规则快照。 */
+  recordPreviewVisibility: (objectId: string, visible: boolean) => void
+  /** 按稳定编号读取叠加了运行数据和临时显隐的对象，供二维联动条件求值。 */
+  getSceneObject: SceneStore['getObject']
   /** 记录模型数据并评估状态；已有在途评估时合并最新快照后立即返回，避免请求回流等待自身。 */
   observeSceneObject: (object: SceneObject) => Promise<void>
+  /** 流式实例卸载时停止其旧规则和实时数据，保留本次预览的显隐操作。 */
+  suspendSceneObject: (objectId: string) => void
   /** 退出预览时取消后续动作并清空状态边沿缓存。 */
   exitPreview: () => void
   /** 释放运行时订阅、会话快照和在途动作。 */
@@ -32,7 +38,8 @@ export interface EditorSceneObjectBehaviorRuntime {
 }
 
 export interface EditorSceneObjectBehaviorRuntimeOptions {
-  getViewportHost: () => ViewportHost | null
+  /** 编辑宿主和发布会话都只需提供当前引擎及其领域对象仓库。 */
+  getViewportHost: () => Pick<ViewportHost, 'getRuntime' | 'getStore'> | null
 }
 
 interface PendingStatusEvaluation {
@@ -56,8 +63,8 @@ const hasDelayAction = (block: ConditionBlokList) =>
   block.actionList?.some((action) => action.actionType === ACTION_TYPE_ENUM.Delay)
 
 /**
- * 三维草稿对象的状态与点击事件运行服务。
- * 配置仍由 SceneObject 元数据持有；服务只保留本编辑会话的实时数据快照和规则边沿，不写入历史或保存数据。
+ * 三维对象的状态与点击事件运行服务，供编辑预览和固定发布共用。
+ * 配置由 SceneObject 元数据持有；实时数据、临时显隐和规则边沿只保存在当前会话。
  */
 export const createEditorSceneObjectBehaviorRuntime = (
   options: EditorSceneObjectBehaviorRuntimeOptions,
@@ -70,6 +77,7 @@ export const createEditorSceneObjectBehaviorRuntime = (
   let sceneGeneration = 0
   let previewDelayController = new AbortController()
   const objectGenerationById = new Map<string, number>()
+  const objectDelayControllers = new Map<string, AbortController>()
   const runtimeObjects = new Map<string, SceneObject>()
   /** 预览显隐只写引擎；离开预览时按进入前的实时状态恢复，不改领域对象或命令历史。 */
   const previewVisibilitySnapshot = new Map<string, boolean>()
@@ -83,6 +91,8 @@ export const createEditorSceneObjectBehaviorRuntime = (
     runtimeObjects.delete(objectId)
     previousStatusMatches.delete(objectId)
     pendingStatusByObject.delete(objectId)
+    objectDelayControllers.get(objectId)?.abort()
+    objectDelayControllers.delete(objectId)
     previewVisibilitySnapshot.delete(objectId)
     previewVisibilityOverrides.delete(objectId)
   }
@@ -93,6 +103,8 @@ export const createEditorSceneObjectBehaviorRuntime = (
   const stopStoreSubscription = store?.subscribe((event) => {
     if (event.type === 'sceneLoaded') {
       sceneGeneration += 1
+      objectDelayControllers.forEach((controller) => controller.abort())
+      objectDelayControllers.clear()
       runtimeObjects.clear()
       previousStatusMatches.clear()
       pendingStatusByObject.clear()
@@ -144,6 +156,9 @@ export const createEditorSceneObjectBehaviorRuntime = (
     }
   }
 
+  // 跨对象条件也读取当前运行数据，否则规则只能观察到来源对象自己的显隐变化。
+  const conditionStore = { getObject: getCurrentRuntimeObject }
+
   const capturePreviewVisibility = (objectId: string, fallback?: SceneObject) => {
     if (previewVisibilitySnapshot.has(objectId)) return
     const object = store?.getObject(objectId) ?? fallback
@@ -152,6 +167,14 @@ export const createEditorSceneObjectBehaviorRuntime = (
       ? previewVisibilityOverrides.get(objectId)!
       : runtimeObjects.get(objectId)?.visible ?? object.visible
     previewVisibilitySnapshot.set(objectId, visible)
+  }
+
+  const recordPreviewVisibility = (objectId: string, visible: boolean) => {
+    if (!previewActive && !previewEntering) return
+    const object = getCurrentRuntimeObject(objectId)
+    if (!object) return
+    previewVisibilityOverrides.set(objectId, visible)
+    runtimeObjects.set(objectId, { ...object, visible })
   }
 
   /** 三维规则复用二维动作执行器；引擎专属高亮和相机动作由三维 Runtime 原生处理。 */
@@ -176,17 +199,15 @@ export const createEditorSceneObjectBehaviorRuntime = (
       getSceneStore: () => store,
       isActive: () => isObjectActive(objectId, targetSceneGeneration, targetObjectGeneration),
     })
+    if (actions.some((action) => action.actionType === ACTION_TYPE_ENUM.Delay) && !objectDelayControllers.has(objectId)) {
+      objectDelayControllers.set(objectId, new AbortController())
+    }
+    const objectDelay = objectDelayControllers.get(objectId)
     const result = actionRuntime.executeActionList(actions, {
       sourceObjectId: objectId,
-      delaySignals: [previewDelayController.signal],
+      delaySignals: objectDelay ? [previewDelayController.signal, objectDelay.signal] : [previewDelayController.signal],
       sourceDataConfig: object.metadata?.dataConfig as ComponentDataConfig | null | undefined,
-      onSceneObjectVisibilityChanged: (targetObjectId, visible) => {
-        if (!previewActive && !previewEntering) return
-        const targetObject = getCurrentRuntimeObject(targetObjectId)
-        if (!targetObject) return
-        previewVisibilityOverrides.set(targetObjectId, visible)
-        runtimeObjects.set(targetObjectId, { ...targetObject, visible })
-      },
+      onSceneObjectVisibilityChanged: recordPreviewVisibility,
     })
     if (isActionPending(result)) {
       return result.finally(() => actionRuntime.dispose?.())
@@ -202,7 +223,7 @@ export const createEditorSceneObjectBehaviorRuntime = (
     targetSceneGeneration = sceneGeneration,
     targetObjectGeneration = objectGenerationById.get(objectId) ?? 0,
   ) => {
-    if (!store || !evaluateConditionBlock(block, { kind: 'sceneObject', sceneObject: object, store })) return
+    if (!store || !evaluateConditionBlock(block, { kind: 'sceneObject', sceneObject: object, store: conditionStore })) return
     return executeSupportedActions(
       objectId,
       object,
@@ -231,7 +252,7 @@ export const createEditorSceneObjectBehaviorRuntime = (
           const current = getCurrentRuntimeObject(objectId, source)
           if (!current) return
           const actions = blocks
-            .filter((block) => evaluateConditionBlock(block, { kind: 'sceneObject', sceneObject: current, store }))
+            .filter((block) => evaluateConditionBlock(block, { kind: 'sceneObject', sceneObject: current, store: conditionStore }))
             .flatMap((block) => block.actionList ?? [])
           return executeSupportedActions(objectId, current, actions, targetSceneGeneration, targetObjectGeneration)
         }
@@ -270,7 +291,7 @@ export const createEditorSceneObjectBehaviorRuntime = (
       const triggeredBlocks: Array<{ block: ConditionBlokList; key: string }> = []
       getConditionBlocks(status).forEach((block) => {
         const key = status.id + ':' + block.id
-        const matched = Boolean(evaluateConditionBlock(block, { kind: 'sceneObject', sceneObject: current, store }))
+        const matched = Boolean(evaluateConditionBlock(block, { kind: 'sceneObject', sceneObject: current, store: conditionStore }))
         next.set(key, matched)
         if (matched && previous.get(key) !== true) triggeredBlocks.push({ block, key: JSON.stringify([object.id, status.id, block.id]) })
       })
@@ -376,11 +397,20 @@ export const createEditorSceneObjectBehaviorRuntime = (
       }
       return { ...object, visible: previewVisibilityOverrides.get(object.id)! }
     },
+    recordPreviewVisibility,
+    getSceneObject: getCurrentRuntimeObject,
     observeSceneObject: async (object) => {
       if (disposed) return
       runtimeObjects.set(object.id, object)
       if (previewEntering || previewActive) capturePreviewVisibility(object.id, object)
       await evaluateSceneObjectStatus(object)
+    },
+    suspendSceneObject: (objectId) => {
+      const visible = previewVisibilityOverrides.get(objectId)
+      const original = previewVisibilitySnapshot.get(objectId)
+      invalidateObject(objectId)
+      if (visible !== undefined) previewVisibilityOverrides.set(objectId, visible)
+      if (original !== undefined) previewVisibilitySnapshot.set(objectId, original)
     },
     exitPreview: () => {
       previewActive = false
@@ -389,6 +419,7 @@ export const createEditorSceneObjectBehaviorRuntime = (
       sceneGeneration += 1
       previewDelayController.abort()
       previewDelayController = new AbortController()
+      objectDelayControllers.clear()
       pendingStatusByObject.clear()
       previousStatusMatches.clear()
       const visibility = [...previewVisibilitySnapshot]
@@ -416,6 +447,7 @@ export const createEditorSceneObjectBehaviorRuntime = (
       previewActive = false
       previewEntering = false
       previewDelayController.abort()
+      objectDelayControllers.clear()
       stopRuntimeInteraction?.()
       stopStoreSubscription?.()
       runtimeObjects.clear()

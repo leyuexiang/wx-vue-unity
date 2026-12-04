@@ -189,11 +189,11 @@ const refreshScenePlatformHistoryRevision = () => {
 
 /**
  * 场景选中态可能来自结构树、浏览器拾取或 Runtime 反写，不一定经过顶部按钮。
- * 当当前按钮停在“旋转”且新选中对象是看板时，同步退回“平移”，避免 UI 高亮与真实控件不一致。
+ * 看板只允许平移。由其他对象切换过来时同步刷新按钮和引擎中的操控器。
  */
 const syncTransformTypeAfterSceneStoreEvent = (event?: SceneStoreEvent) => {
   refreshScenePlatformHistoryRevision()
-  if (transformType.value !== TRANSFORM_CONTROLS_ENUM.Rotate) return
+  if (transformType.value === TRANSFORM_CONTROLS_ENUM.Translate) return
 
   const selectedObjectId = event?.type === 'selectionChanged' ? event.objectId : undefined
   const nextType = coerceTransformTypeForCurrentSelection(transformType.value, selectedObjectId)
@@ -263,7 +263,7 @@ const coerceTransformTypeForCurrentSelection = (
   type: TRANSFORM_CONTROLS_ENUM,
   selectedObjectId?: string | null,
 ) => {
-  if (type !== TRANSFORM_CONTROLS_ENUM.Rotate) return type
+  if (type === TRANSFORM_CONTROLS_ENUM.Translate) return type
 
   /**
    * 鼠标点击旧画布时 legacy 选中态可能先于 SceneStore 更新；结构树选择时则是 SceneStore 先更新。

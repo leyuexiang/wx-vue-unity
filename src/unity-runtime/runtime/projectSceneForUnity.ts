@@ -7,6 +7,7 @@ import { resolveSceneStreamingConfigForRuntime } from '@/scene-platform/core/sce
 import type { SceneDefinition as UnityScene, SceneObject as UnityObject, SceneTransform as UnityTransform } from '@/scene-core'
 import { projectInstanceDefinition } from '@/scene-core/model/instanceDefinition'
 import { readModelCollision } from '@/scene-platform/core/modelCollision'
+import { normalizeBillboardConfig } from '@/scene-platform/core/billboard'
 
 // 与播放器创建的原生网格对应。半高以网格原点为基准，单位为米。
 const unityPrimitives: Readonly<Record<string, { type: string; halfHeight: number } | undefined>> = {
@@ -29,17 +30,19 @@ export function getUnityPrimitiveGroundOffset(object: EditorObject): number | un
 
 const unityDraftObjectTypes = new Set<EditorObject['type']>(['model', 'primitive', 'group'])
 
-/** 第一人称相机在旧播放器上仍保留在场景存档，待能力协商通过后才投影。 */
-export const isUnityDeferredObject = (object: EditorObject, firstPersonSupported = true): boolean =>
-  !unityDraftObjectTypes.has(object.type) && !(firstPersonSupported && object.type === 'camera' && object.firstPerson)
+/** 旧播放器与尚不支持的地形贴附看板保留在场景中，避免单个历史对象阻断整场景载入。 */
+export const isUnityDeferredObject = (object: EditorObject, firstPersonSupported = true, billboardSupported = true): boolean =>
+  !unityDraftObjectTypes.has(object.type) && !(firstPersonSupported && object.type === 'camera' && object.firstPerson) &&
+  !(billboardSupported && object.type === 'image' && object.billboard &&
+    (object.transform.kind === 'local' || object.transform.altitudeMode === 'absolute'))
 
 export const getUnityModelAssetId = (object: EditorObject): string =>
   String(object.asset?.metadata?.assetId ?? object.asset?.id ?? '').trim()
 
 export const getUnityDeferredRenderWarnings = (scene: EditorScene, weatherSupported = false, firstPersonSupported = true,
-  threeMapSupported = false): string[] => {
+  threeMapSupported = false, billboardSupported = true): string[] => {
   const names = [...new Set([
-    ...scene.objects.filter(object => isUnityDeferredObject(object, firstPersonSupported) &&
+    ...scene.objects.filter(object => isUnityDeferredObject(object, firstPersonSupported, billboardSupported) &&
       !(threeMapSupported && object.type === 'effect' && object.effect?.type === 'three-map')).map((object) => `${object.name || object.id}（${object.type}）`),
     ...scene.effects.filter((effect) => effect.params.enabled !== false && !(weatherSupported && effect.type === 'weather' && effect.params.provider === 'enviro3')).map((effect) => effect.type),
   ])]
@@ -99,6 +102,16 @@ export const fromUnityTransform = (value: UnityTransform, previous?: EditorObjec
   }
 }
 
+/** 资源错误只影响该图片槽位，旧场景中的异常地址仍留在领域配置中。 */
+const resolveBillboardImageUrl = (source: string): string => {
+  try {
+    const url = new URL(source, typeof document === 'undefined' ? undefined : document.baseURI)
+    return url.protocol === 'https:' || url.protocol === 'http:' || /^data:image\//i.test(source) ? url.href : ''
+  } catch {
+    return ''
+  }
+}
+
 export const projectObjectForUnity = (object: EditorObject, sceneId?: string): UnityObject => {
   const transform = object.transform
   if (transform.kind === 'geo') {
@@ -109,7 +122,18 @@ export const projectObjectForUnity = (object: EditorObject, sceneId?: string): U
   if (isUnityDeferredObject(object)) {
     throw new Error(`当前 Unity 渲染暂不支持对象类型：${object.type}`)
   }
-  const resourceKey = object.asset?.id?.trim()
+  const billboard = object.type === 'image' && object.billboard ? normalizeBillboardConfig(object.billboard) : undefined
+  if (billboard) {
+    // 图片沿用资源地址加载。内置图标也不随草稿发送字节，避免超出云端通道的单次请求上限。
+    for (const block of billboard.content.blocks) {
+      if (block.imageSrc) block.imageSrc = resolveBillboardImageUrl(block.imageSrc)
+    }
+    const appearance = billboard.appearance
+    if (appearance.backgroundImage) {
+      appearance.backgroundImage = resolveBillboardImageUrl(appearance.backgroundImage) || null
+    }
+  }
+  const resourceKey = billboard ? undefined : object.asset?.id?.trim()
   if (object.type === 'model' && !resourceKey) throw new Error(`模型 ${object.name} 缺少稳定资产编号`)
   const geometryName = String(object.metadata?.editorGeometryType ?? '')
   const primitiveType = unityPrimitives[geometryName]?.type
@@ -123,7 +147,7 @@ export const projectObjectForUnity = (object: EditorObject, sceneId?: string): U
     instanceId: object.id, resourceId: getUnityModelAssetId(object), name: object.name, sceneId,
   })
   return {
-    instanceId: object.id, objectType: object.type as UnityObject['objectType'], name: object.name,
+    instanceId: object.id, objectType: billboard ? 'billboard' : object.type as UnityObject['objectType'], name: object.name,
     // 本地变换沿业务父级解释，顺序使用现有领域order，不另建存档字段。
     ...(object.parentInstanceId ? { parentInstanceId: object.parentInstanceId } : {}),
     siblingOrder: object.order,
@@ -138,6 +162,7 @@ export const projectObjectForUnity = (object: EditorObject, sceneId?: string): U
     // 拾取状态与编辑锁分开传输；没有历史字段的对象默认允许画布拾取。
     properties: {
       ...(primitiveType ? { primitiveType } : {}),
+      ...(billboard ? { billboard } : {}),
       ...(object.type === 'camera' && object.firstPerson ? { firstPerson: object.firstPerson } : {}),
       pickable: typeof pickable === 'boolean' ? pickable : true,
       // 缺省时由播放器保留资产原生碰撞，完整对象更新也用缺省值恢复撤销基线。
@@ -148,10 +173,22 @@ export const projectObjectForUnity = (object: EditorObject, sceneId?: string): U
   }
 }
 
-export const projectSceneForUnity = (scene: EditorScene, firstPersonSupported = true): UnityScene => {
+export const projectSceneForUnity = (scene: EditorScene, firstPersonSupported = true, billboardSupported = true): UnityScene => {
   if (scene.type === 'gis' && scene.coordinateSystem.kind !== 'wgs84') throw new Error('GIS 场景必须使用 WGS84 坐标系')
   const index = buildSceneNodeIndex(scene.objects)
-  const renderObjects = scene.objects.filter((object) => !isUnityDeferredObject(object, firstPersonSupported))
+  // 老播放器跳过看板子树，避免子对象丢失局部变换基准后显示在错误位置。
+  const omitted = new Set<string>()
+  if (!billboardSupported) {
+    const pending = scene.objects.filter(object => object.type === 'image' && object.billboard).map(object => object.id)
+    for (let i = 0; i < pending.length; i++) {
+      const id = pending[i]!
+      if (omitted.has(id)) continue
+      omitted.add(id)
+      for (const child of index.childrenByParent.get(id) ?? []) pending.push(child)
+    }
+  }
+  const renderObjects = scene.objects.filter((object) =>
+    !omitted.has(object.id) && !isUnityDeferredObject(object, firstPersonSupported, billboardSupported))
   const renderedIds = new Set(renderObjects.map((object) => object.id))
   for (const object of renderObjects) {
     const parent = index.parentById.get(object.id)
@@ -208,6 +245,7 @@ export const projectSceneForUnityLoadedInstances = (
   scene: EditorScene,
   loadedInstanceIds: ReadonlySet<string>,
   firstPersonSupported = true,
+  billboardSupported = true,
 ): UnityScene => {
   const index = buildSceneNodeIndex(scene.objects)
   const projectedIds = new Set<string>()
@@ -226,5 +264,5 @@ export const projectSceneForUnityLoadedInstances = (
   return projectSceneForUnity({
     ...scene,
     objects: scene.objects.filter((object) => projectedIds.has(object.id)),
-  }, firstPersonSupported)
+  }, firstPersonSupported, billboardSupported)
 }

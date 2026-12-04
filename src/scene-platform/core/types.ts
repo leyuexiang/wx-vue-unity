@@ -517,7 +517,7 @@ export interface BillboardAppearance {
   opacity: number
 }
 
-/** 三维看板的第一版纯 JSON 协议，由 Three Runtime 绘制为 CanvasTexture 后挂载到 Sprite。 */
+/** 三维看板的第一版纯数据协议。编辑器、场景存档和 Unity 表现层共用同一份内容与外观配置。 */
 export interface BillboardConfig {
   schemaVersion: 1
   content: BillboardContent

@@ -169,6 +169,9 @@ export interface SceneRuntime {
    */
   setObjectActivationResolver?: (resolver: SceneObjectActivationResolver | null) => void
 
+  /** 发布业务动作可显式激活镜头外的模型，并等待真正的播放器挂载回执。 */
+  preparePublishedObjects?: (objectIds: readonly string[]) => Promise<void>
+
   mount: (container: HTMLElement) => Promise<void>
   dispose: () => void
 

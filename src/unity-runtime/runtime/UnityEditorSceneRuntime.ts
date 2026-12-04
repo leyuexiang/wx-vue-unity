@@ -41,8 +41,9 @@ export interface UnityEditorSceneRuntimeOptions {
   mode: UnityRenderMode
   cloudConfig?: LegacySessionConfig
   webBootstrapUrl?: string
-  /** 固定发布只读模式将完整资源授权交给本次播放器会话。 */
+  /** 固定发布的资源授权按模型批次更新，票据始终绑定当前发布。 */
   publicationResources?: UnitySessionInitializePayload['publicationResources']
+  publicationStreaming?: boolean
   getHost: () => ViewportHost | null
   /** 报告当前渲染提示，空字符串清除画布上的状态。 */
   onStatus: (message: string) => void
@@ -73,6 +74,18 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
   private remoteMode: 'edit' | 'preview' = 'edit'
   private reconnecting: Promise<void> | null = null
   private sceneEpoch = 0
+  /** 相机期望集合与播放器实际驻留集合分开，以确认回执驱动业务生命周期。 */
+  private publicationCandidates = new Set<string>()
+  private readonly publicationMounted = new Set<string>()
+  /** 已挂载但暂时移出相机加载范围的表现，保留实例绑定和业务状态。 */
+  private readonly publicationHidden = new Set<string>()
+  private readonly publicationPins = new Set<string>()
+  private readonly publicationPinRequests = new Map<string, number>()
+  private publicationStreamingReady = false
+  private publicationReconcileRequested = false
+  private publicationStreamingWork: Promise<void> | undefined
+  private publicationRetryTimer: ReturnType<typeof setTimeout> | undefined
+  private publicationRetryCount = 0
   private appliedCameraConfig = ''
   private appliedThreeMap: string | null = null
   private threeMapOperations = Promise.resolve()
@@ -365,6 +378,9 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     const unity = new JsonRpcUnityCloudRuntime(this.transport, this.options.publicationResources)
     this.unity = unity
     await unity.connect()
+    if (this.options.publicationStreaming && unity.capabilities?.features['scene.publicationStreaming'] !== true) {
+      throw new Error('当前 Unity 播放器尚未支持固定发布按需加载，请更新播放器')
+    }
     // 发布凭证在握手阶段直接启用只读预览，装载前没有草稿可发送模式命令。
     this.remoteMode = this.options.publicationResources ? 'preview' : 'edit'
     if (!unity.capabilities?.sceneTypes.includes(this.type)) throw new Error(`当前 Unity 播放器不支持 ${this.type === 'gis' ? 'GIS' : '普通三维'} 场景，请更新对应端的播放器`)
@@ -374,6 +390,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     // 资源面板根据真实协商结果开放模型入口；这里表示可加载已发布模型，不表示按网页地址直接导入文件。
     this.capabilities.assets.glb = unity.capabilities.objectTypes.includes('model') && unity.capabilities.features['scene.loadDraft'] !== false
     this.capabilities.editing.firstPerson = unity.capabilities.objectTypes.includes('camera') && unity.capabilities.features['firstPerson.control'] === true
+    this.capabilities.editing.billboard = unity.capabilities.objectTypes.includes('billboard')
     this.capabilities.effects.threeMapTakeover = unity.capabilities.features['threeMap.control'] === true
     this.capabilities.effects.weather = unity.capabilities.features['weather.enviro3'] === true
     this.capabilities.effects.weatherRuntime = this.capabilities.effects.weather
@@ -388,7 +405,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     }))
     this.unsubscribe.push(unity.on('objectInteraction', ({ instanceId, eventType, metadata }) => {
       const object = this.objectMap.get(instanceId)
-      if (!object) return
+      if (!object || (this.options.publicationStreaming && object.type === 'model' && !this.isPublicationModelShown(instanceId))) return
       // 省面点击在编辑态选中地图，预览态向既有业务动作交付省份数据。
       if (this.editingEnabled && isThreeMapObject(object) && eventType === 'click') {
         this.options.getHost()?.getStore().setSelectedObjectId(instanceId)
@@ -396,6 +413,19 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
       }
       this.objectInteractionListeners.forEach((listener) =>
         listener({ objectId: instanceId, eventType, ...(metadata ? { metadata } : {}) }))
+    }))
+    this.unsubscribe.push(unity.on('streamingCandidates', ({ instanceIds }) => {
+      if (!this.options.publicationStreaming) return
+      const candidates = new Set(instanceIds.filter((id) => typeof id === 'string' && id))
+      if (this.publicationCandidates.size === candidates.size &&
+        [...this.publicationCandidates].every((id) => candidates.has(id))) return
+      this.publicationCandidates = candidates
+      for (const id of this.publicationPins) {
+        if (!this.publicationPinRequests.has(id)) this.publicationPins.delete(id)
+      }
+      this.publicationRetryCount = 0
+      this.cancelPublicationRetry()
+      this.requestPublicationReconcile()
     }))
     this.unsubscribe.push(unity.on('transformCommitted', ({ instanceId, transform, source }) => {
       // 程序写入的回声仍去重。新版播放器标出手柄提交，避免同一对象的并发回声掩盖刚完成的拖拽。
@@ -414,6 +444,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
   override async loadScene(scene: SceneDefinition): Promise<void> {
     this.cancelVegetationPick?.()
     if (!this.unity) throw new Error('Unity 运行时尚未连接')
+    this.resetPublicationStreaming()
     this.projectedInstanceIds = null
     this.focusSelectionVersion++
     const openingScene = this.scene?.id !== scene.id
@@ -427,6 +458,14 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     await this.loadUnityDraft(scene, false)
     if (this.disposed || this.unity !== connection || epoch !== this.sceneEpoch) return
     await super.loadScene(scene)
+    if (this.options.publicationStreaming) {
+      // 普通节点随首屏草稿提交，模型等真实资源增量挂载确认后再启动业务轮询。
+      for (const object of scene.objects) {
+        if (object.type !== 'model' && !this.isDeferredInUnity(object)) {
+          this.notifyObjectMounted(object.id)
+        }
+      }
+    }
     await this.unity.describeWeather?.()
     if (this.disposed || this.unity !== connection || epoch !== this.sceneEpoch) return
     if (imageryTarget && this.cameraAvailable && !this.isThreeMapActive) {
@@ -447,6 +486,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
 
   override clearScene(): void {
     this.sceneEpoch++
+    this.resetPublicationStreaming()
     this.appliedThreeMap = null
     super.clearScene()
     const unity = this.unity
@@ -481,16 +521,30 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     await super.upsertObject(object)
     this.reportDeferredObjects()
     if (!this.unity || !this.scene) return
-    await this.operations
     if (isThreeMapObject(object) && (!previous || isThreeMapObject(previous))) {
       // 地图是独立的画面接管效果，属性和数据变更不重载业务模型或地形。
+      await this.operations
       await this.syncThreeMap(this.scene.objects)
       return
     }
+    if (this.options.publicationStreaming) {
+      const unity = this.unity
+      const epoch = this.sceneEpoch
+      const operation = this.operations.then(async () => {
+        // 轮询响应可以晚于卸载。发布只更新仍驻留的表现，迟到值不得重新发起全场景载入。
+        if (this.disposed || this.unity !== unity || this.sceneEpoch !== epoch || this.isDeferredInUnity(object)) return
+        await unity.updateObject(projectObjectForUnity(object), { runtimeOnly: true })
+      })
+      this.operations = operation.catch(() => undefined)
+      await operation
+      return
+    }
+    await this.operations
     // SceneStore also holds deferred objects. A type change can enter or leave the Unity projection.
     // 层级和同级顺序由完整快照提交，避免单对象更新留下旧父级。
     const representationChanged = previous !== undefined && (
-      previous.type !== object.type || getUnityModelAssetId(previous) !== getUnityModelAssetId(object)
+      previous.type !== object.type || Boolean(previous.billboard) !== Boolean(object.billboard)
+      || (!object.billboard && getUnityModelAssetId(previous) !== getUnityModelAssetId(object))
       || previous.parentInstanceId !== object.parentInstanceId || previous.order !== object.order
     )
     if (this.isDeferredInUnity(object) && !existedInUnity && !representationChanged) return
@@ -514,7 +568,8 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     if (!this.unity) throw new Error('Unity 运行时尚未连接')
     if (!this.scene) throw new Error('Unity 场景尚未加载')
     const previous = this.projectedInstanceIds
-    const projected = projectSceneForUnityLoadedInstances(this.scene, loadedInstanceIds, this.capabilities.editing.firstPerson === true)
+    const projected = projectSceneForUnityLoadedInstances(this.scene, loadedInstanceIds,
+      this.capabilities.editing.firstPerson === true, this.capabilities.editing.billboard === true)
     // 将父级链纳入驻留集合，避免父节点虽被投影却被交互层误判为未加载。
     const next = new Set(projected.objects.map((object) => object.instanceId))
     const operation = this.operations.then(async () => {
@@ -624,7 +679,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     return () => this.objectInteractionListeners.delete(listener)
   }
 
-  /** 对 Unity 草稿应用显隐增量，并等待确认，便于动作序列遵守先后顺序。 */
+  /** 将显隐作为临时运行态提交给播放器，避免预览动作进入编辑变换提交流程。 */
   setObjectVisibleAsync(objectId: string, visible: boolean): Promise<boolean> {
     const unity = this.unity
     if (!unity) return Promise.resolve(false)
@@ -642,7 +697,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
       }
       this.programmaticUpdates.add(objectId)
       try {
-        await unity.updateObject(projectObjectForUnity(next))
+        await unity.updateObject(projectObjectForUnity(next), { runtimeOnly: true })
         return true
       } catch (error) {
         // 引擎拒绝显隐时还原 Runtime 快照，避免后续动作读到未生效的可见状态。
@@ -769,7 +824,8 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
   private reportDeferredObjects(): void {
     if (!this.scene) return
     const warnings = getUnityDeferredRenderWarnings({ ...this.scene, effects: [...this.effectMap.values()] },
-      this.capabilities.effects.weather, this.capabilities.editing.firstPerson === true, this.capabilities.effects.threeMapTakeover)
+      this.capabilities.effects.weather, this.capabilities.editing.firstPerson === true, this.capabilities.effects.threeMapTakeover,
+      this.capabilities.editing.billboard === true)
     if (this.scene.vegetation?.enabled && !this.vegetationAvailable)
       warnings.push('当前播放器需要更新后才能显示植被，种植配置已保存在场景中。')
     else if (hasUnresolvedVegetationAssets(this.scene.vegetation))
@@ -787,7 +843,9 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
   private isDeferredInUnity(object: SceneObject): boolean {
     const staysResident = this.capabilities.editing.firstPerson && object.type === 'camera' && object.firstPerson
     return (this.projectedInstanceIds !== null && !this.projectedInstanceIds.has(object.id) && !staysResident) ||
-      this.deferredDescendants.has(object.id) || isUnityDeferredObject(object, this.capabilities.editing.firstPerson === true) ||
+      this.deferredDescendants.has(object.id) || isUnityDeferredObject(object,
+        this.capabilities.editing.firstPerson === true, this.capabilities.editing.billboard === true) ||
+      (this.options.publicationStreaming === true && object.type === 'model' && !this.publicationMounted.has(object.id)) ||
       (object.type === 'model' && this.missingModelAssetIds.has(getUnityModelAssetId(object)))
   }
 
@@ -807,9 +865,10 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
       ? { ...scene, effects, settings: current.settings, vegetation }
       : vegetation === scene.vegetation ? scene : { ...scene, vegetation }
     const supportsFirstPerson = this.capabilities.editing.firstPerson === true
+    const supportsBillboard = this.capabilities.editing.billboard === true
     const draft = this.projectedInstanceIds === null
-      ? projectSceneForUnity(projectionScene, supportsFirstPerson)
-      : projectSceneForUnityLoadedInstances(projectionScene, this.projectedInstanceIds, supportsFirstPerson)
+      ? projectSceneForUnity(projectionScene, supportsFirstPerson, supportsBillboard)
+      : projectSceneForUnityLoadedInstances(projectionScene, this.projectedInstanceIds, supportsFirstPerson, supportsBillboard)
     const camera = this.withDefaultCameraAntialiasing(draft.camera ?? {})
     const childrenByParent = new Map<string, string[]>()
     for (const object of draft.objects) {
@@ -817,6 +876,16 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
       const siblings = childrenByParent.get(object.parentInstanceId)
       if (siblings) siblings.push(object.instanceId)
       else childrenByParent.set(object.parentInstanceId, [object.instanceId])
+    }
+    const unavailableAncestors = new Set<string>()
+    if (!supportsBillboard && this.projectedInstanceIds === null) {
+      const projectedIds = new Set(draft.objects.map(object => object.instanceId))
+      for (const object of projectionScene.objects) {
+        // 旧播放器遗漏的后代也不能收到后续单实例更新。
+        if (!projectedIds.has(object.id) && !isUnityDeferredObject(object, supportsFirstPerson, false)) {
+          unavailableAncestors.add(object.id)
+        }
+      }
     }
     // 仅目录缺项或当前指针明确不可见时暂缓模型表现；网络、鉴权和完整性失败继续向上抛出。
     // 每次重试至少移除一个临时投影资源，逻辑存档和其未知字段始终保留，循环次数受资源数约束。
@@ -827,7 +896,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
         object.objectType === 'model' && object.resourceRefKeys.some((key) => !resourceKeys.has(key)),
       ).map((object) => object.instanceId)
       const omitted = new Set(missingRoots)
-      const descendants = new Set<string>()
+      const descendants = new Set(unavailableAncestors)
       // 缺父节点时不能把局部变换直接用在场景根，按子树暂缓提交。
       for (let i = 0; i < missingRoots.length; i++) {
         for (const child of childrenByParent.get(missingRoots[i]!) ?? []) {
@@ -839,7 +908,10 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
       }
       const objects = omitted.size ? draft.objects.filter((object) => !omitted.has(object.instanceId)) : draft.objects
       try {
-        await unity.loadScene({ ...draft, objects, resources, camera })
+        const snapshot = { ...draft, objects, resources, camera }
+        if (this.options.publicationStreaming) {
+          await unity.loadScene(snapshot, { publicationStreaming: true })
+        } else await unity.loadScene(snapshot)
         await this.syncThreeMap(projectionScene.objects, true)
         this.deferredDescendants = descendants
         this.appliedCameraConfig = JSON.stringify(camera)
@@ -855,6 +927,187 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     }
   }
 
+  /** 首屏候选先缓冲，页面设置完成默认或第一人称相机后再启动模型下载。 */
+  startPublishedObjectStreaming(): void {
+    if (!this.options.publicationStreaming || !this.scene || this.disposed) return
+    this.publicationStreamingReady = true
+    void this.requestPublicationReconcile()
+  }
+
+  /** 相机隐藏与实例卸载分开；隐藏模型仍能接收变换和数据更新。 */
+  private isPublicationModelShown(id: string): boolean {
+    return this.publicationMounted.has(id) && !this.publicationHidden.has(id)
+  }
+
+  /** 指定业务动作允许暂时激活镜头外目标，直到下一次相机候选变化。 */
+  async preparePublishedObjects(objectIds: readonly string[]): Promise<void> {
+    if (!this.options.publicationStreaming) return
+    const models = [...new Set(objectIds.filter((id) => this.objectMap.get(id)?.type === 'model'))]
+    if (!models.some((id) => !this.isPublicationModelShown(id))) return
+    const epoch = this.sceneEpoch
+    for (const id of models) {
+      this.publicationPins.add(id)
+      this.publicationPinRequests.set(id, (this.publicationPinRequests.get(id) ?? 0) + 1)
+    }
+    try {
+      this.cancelPublicationRetry()
+      await this.requestPublicationReconcile()
+      if (!this.disposed && epoch === this.sceneEpoch && models.some((id) => !this.isPublicationModelShown(id))) {
+        throw new Error('动作目标尚未在 Unity 激活')
+      }
+    } finally {
+      if (epoch === this.sceneEpoch) {
+        for (const id of models) {
+          const count = this.publicationPinRequests.get(id) ?? 0
+          if (count > 1) this.publicationPinRequests.set(id, count - 1)
+          else this.publicationPinRequests.delete(id)
+        }
+      }
+    }
+  }
+
+  private requestPublicationReconcile(): Promise<void> | undefined {
+    if (!this.publicationStreamingReady || this.disposed) return
+    this.publicationReconcileRequested = true
+    if (this.publicationStreamingWork) return this.publicationStreamingWork
+    const epoch = this.sceneEpoch
+    const shouldRetry = () => this.publicationStreamingReady && !this.disposed &&
+      epoch === this.sceneEpoch && this.publicationRetryCount < 3
+    const work = (async () => {
+      while (this.publicationReconcileRequested && !this.disposed && epoch === this.sceneEpoch) {
+        this.publicationReconcileRequested = false
+        try {
+          const retry = await this.applyPublicationCandidates(epoch)
+          if (retry) {
+            if (shouldRetry()) this.schedulePublicationRetry()
+            else if (!this.disposed && epoch === this.sceneEpoch) this.options.onStatus('Unity 发布模型按需加载失败，重试后仍有未确认实例')
+          } else if (epoch === this.sceneEpoch) this.publicationRetryCount = 0
+        } catch (error) {
+          if (this.disposed || epoch !== this.sceneEpoch) return
+          this.options.onStatus(error instanceof Error ? error.message : 'Unity 发布模型按需加载失败')
+          if (shouldRetry()) this.schedulePublicationRetry()
+        }
+      }
+    })()
+    this.publicationStreamingWork = work
+    void work.finally(() => {
+      if (this.publicationStreamingWork === work) this.publicationStreamingWork = undefined
+    })
+    return work
+  }
+
+  private async applyPublicationCandidates(epoch: number): Promise<boolean> {
+    const { publicationResources } = this.options
+    const unity = this.unity
+    if (!publicationResources || !unity) return false
+    const wantModel = (id: string) => this.publicationCandidates.has(id) || this.publicationPins.has(id)
+    const pending = [...new Set([...this.publicationCandidates, ...this.publicationPins])]
+      .filter((id) => this.objectMap.get(id)?.type === 'model' && !this.isPublicationModelShown(id))
+    const release = [...this.publicationMounted].filter((id) => !this.publicationHidden.has(id) && !wantModel(id))
+    if (!pending.length && !release.length) return false
+
+    // 只为首次挂载补齐依赖。返回原区块时已有实例和冻结资源目录，只需要恢复显示。
+    const missing = pending.filter((id) => !this.publicationMounted.has(id))
+    const resolved = missing.length ? await this.resolveObjectsForActivation(missing) : []
+    if (this.disposed || this.sceneEpoch !== epoch || this.unity !== unity) return false
+    const entries = Object.create(null) as Record<string, typeof publicationResources.catalog[string]>
+    // 等待首批依赖时相机还可以移动，只提交仍被相机或业务动作需要的模型。
+    const activate = pending.filter((id) => this.publicationHidden.has(id) && wantModel(id))
+    for (const object of resolved) {
+      if (!wantModel(object.id)) continue
+      const key = object.asset?.id
+      const entry = key ? publicationResources.catalog[key] : undefined
+      if (!key || !entry) throw new Error(`固定发布模型 ${object.id} 缺少冻结后的资源描述`)
+      entries[key] = entry
+      activate.push(object.id)
+    }
+    const releasing = release.filter((id) => !wantModel(id))
+    if (!activate.length && !releasing.length) return false
+
+    // 控制单次播放器消息规模；串行应用回执，避免同一对象的挂载与卸载产生竞态。
+    let failed = false
+    const batchSize = 128
+    for (let offset = 0; offset < Math.max(activate.length, releasing.length); offset += batchSize) {
+      const activateInstanceIds = activate.slice(offset, offset + batchSize).filter(wantModel)
+      const releaseInstanceIds = releasing.slice(offset, offset + batchSize).filter((id) => !wantModel(id))
+      if (!activateInstanceIds.length && !releaseInstanceIds.length) continue
+      const catalog = Object.create(null) as typeof entries
+      for (const id of activateInstanceIds) {
+        const key = this.objectMap.get(id)?.asset?.id
+        if (key && entries[key]) catalog[key] = entries[key]
+      }
+      const pendingChange = this.operations.then(async () => {
+        if (this.disposed || this.sceneEpoch !== epoch || this.unity !== unity) return
+        return unity.applyPublicationStreamingDelta({
+          activateInstanceIds,
+          releaseInstanceIds,
+          reportVisibilityChanges: true,
+          pinInstanceIds: activateInstanceIds.filter((id) => this.publicationPins.has(id)),
+          catalog,
+          ticket: publicationResources.ticket,
+        })
+      })
+      // 与运行态对象更新和焦点操作共用队列，以回执同步表现显隐，避免覆盖业务显隐。
+      this.operations = pendingChange.then(() => undefined, () => undefined)
+      const receipt = await pendingChange
+      if (this.disposed || this.sceneEpoch !== epoch || this.unity !== unity) return false
+      if (!receipt) return false
+      const activated = new Set(activateInstanceIds)
+      const released = new Set(releaseInstanceIds)
+      for (const id of receipt.hiddenInstanceIds ?? []) {
+        if (released.has(id) && this.publicationMounted.has(id)) this.publicationHidden.add(id)
+      }
+      for (const id of receipt.shownInstanceIds ?? []) {
+        if (activated.has(id)) this.publicationHidden.delete(id)
+      }
+      for (const id of receipt.unmountedInstanceIds) {
+        // 旧播放器可能仍真实卸载，按实际回执清理业务实例。
+        if (released.has(id) && this.publicationMounted.delete(id)) {
+          this.publicationHidden.delete(id)
+          this.notifyObjectUnmounted(id)
+        }
+      }
+      for (const id of receipt.mountedInstanceIds) {
+        if (!activated.has(id)) continue
+        this.publicationHidden.delete(id)
+        if (!this.publicationMounted.has(id)) {
+          this.publicationMounted.add(id)
+          this.notifyObjectMounted(id)
+        }
+      }
+      failed ||= activateInstanceIds.some((id) => wantModel(id) && !this.isPublicationModelShown(id)) ||
+        releaseInstanceIds.some((id) => !wantModel(id) && this.isPublicationModelShown(id))
+    }
+    return failed
+  }
+
+  private schedulePublicationRetry(): void {
+    if (this.publicationRetryTimer !== undefined) return
+    this.publicationRetryCount += 1
+    this.publicationRetryTimer = setTimeout(() => {
+      this.publicationRetryTimer = undefined
+      this.requestPublicationReconcile()
+    }, this.publicationRetryCount * 500)
+  }
+
+  private cancelPublicationRetry(): void {
+    if (this.publicationRetryTimer !== undefined) clearTimeout(this.publicationRetryTimer)
+    this.publicationRetryTimer = undefined
+  }
+
+  private resetPublicationStreaming(): void {
+    this.cancelPublicationRetry()
+    this.publicationRetryCount = 0
+    this.publicationStreamingReady = false
+    this.publicationReconcileRequested = false
+    this.publicationStreamingWork = undefined
+    this.publicationCandidates.clear()
+    this.publicationMounted.clear()
+    this.publicationHidden.clear()
+    this.publicationPins.clear()
+    this.publicationPinRequests.clear()
+  }
+
   async setGizmoMode(mode: 'translate' | 'rotate' | 'scale'): Promise<void> {
     if (!this.unity) throw new Error('Unity 运行时尚未连接')
     await this.unity.setGizmoMode(mode)
@@ -863,6 +1116,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
   override dispose(): void {
     this.cancelVegetationPick?.()
     this.sceneEpoch++
+    this.resetPublicationStreaming()
     this.unsubscribe.splice(0).forEach((stop) => stop())
     const unity = this.unity
     const transport = this.transport

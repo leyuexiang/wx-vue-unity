@@ -1,10 +1,32 @@
 import { describe, expect, it } from 'vitest'
-import { createSceneDefinition } from '@/scene-platform'
+import { createDefaultBillboardConfig, createSceneDefinition } from '@/scene-platform'
 import { serializeSceneDefinitionToFourPackages } from '@/integrations/scene/sceneFourPackage'
 import { decodeUnityRpcResponse } from '../connection/decodeUnityRpcResponse'
 import { fromUnityTransform, getUnityDeferredRenderWarnings, projectObjectForUnity, projectSceneForUnity, projectSceneForUnityLoadedInstances } from '../runtime/projectSceneForUnity'
 
 describe('dual Unity render contract', () => {
+  it('仅向支持看板的播放器投影看板，原场景仍保留图片类型与配置', () => {
+    const billboard = createDefaultBillboardConfig('https://example.com/logo.png')
+    const scene = createSceneDefinition({ id: 'billboard-scene', name: '看板', type: 'local3d',
+      coordinateSystem: { kind: 'local', unit: 'meter', upAxis: 'Y', gridEnabled: true },
+      objects: [
+        { id: 'panel', name: '看板', type: 'image', visible: true, locked: false, order: 0, billboard,
+          metadata: { pickable: false }, asset: { id: 'builtin:billboard-logo', kind: 'image', url: 'https://example.com/logo.png' },
+          transform: { kind: 'local', position: [1, 2, 3], rotation: [0, 0, 0], scale: 1 } },
+        { id: 'child', name: '子节点', type: 'group', visible: true, locked: false, order: 0, parentInstanceId: 'panel',
+          transform: { kind: 'local', position: [0, 0, 0], rotation: [0, 0, 0], scale: 1 } },
+      ],
+    })
+    expect(projectSceneForUnity(scene).objects[0]).toMatchObject({
+      objectType: 'billboard', resourceRefKeys: [], properties: { billboard: scene.objects[0]!.billboard, pickable: false },
+    })
+    expect(projectSceneForUnityLoadedInstances(scene, new Set(['child'])).objects.map(object => object.instanceId))
+      .toEqual(['panel', 'child'])
+    expect(projectSceneForUnity(scene, true, false).objects).toEqual([])
+    expect(getUnityDeferredRenderWarnings(scene, false, true, false, false).join('')).toContain('看板')
+    expect(scene.objects[0]?.type).toBe('image')
+  })
+
   it('只读分片投影补齐父级链，但不改写完整场景', () => {
     const scene = createSceneDefinition({ id: 'chunk-scene', name: 'Chunk scene', type: 'local3d',
       coordinateSystem: { kind: 'local', unit: 'meter', upAxis: 'Y', gridEnabled: true } })

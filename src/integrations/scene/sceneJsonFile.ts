@@ -7,6 +7,7 @@ import {
   isScenePackageRecord,
   isSupportedScenePackageType,
   parseSceneFourPackagePayload,
+  serializeSceneFourPackageDocuments,
   type SceneFourPackageDocuments,
   type SerializedSceneFourPackage,
 } from './sceneFourPackage'
@@ -14,6 +15,7 @@ import { assembleSceneDefinitionFromRuntimeFragments } from './sceneRuntimeFragm
 import type { LoadEditorSceneDefinitionOptions } from './editorSceneLoadAdapter'
 import { beginEditorSceneOperation } from './editorSceneOperationGate'
 import { retainOriginalScenePackages } from './twoDPackagePreservation'
+import { normalizeSceneDataBindings } from './dataBindingOverflow'
 
 const PACKAGE_FIELDS = ['sceneJson', 'threeDJson', 'twoDJson', 'dependenciesJson'] as const
 
@@ -151,7 +153,27 @@ export const parseSceneJsonFile = (text: string): ValidatedSceneJsonFile => {
     if (!isScenePackageRecord(revision)) throw new Error('场景详情响应缺少可导入的修订')
     value = revision
   }
-  return validateSceneJsonFile(value)
+  const validated = validateSceneJsonFile(value)
+  const documents = normalizeSceneDataBindings(validated.documents)
+  const instanceIdsByDomain = {
+    threeD: new Set([...documents.threeD.objects, ...documents.threeD.components].map(({ instanceId }) => instanceId)),
+    twoD: new Set(documents.twoD.components.map(({ instanceId }) => instanceId)),
+  }
+  // 旧导出可能保留已删除节点的资源归属。只清理悬空关系，保留逻辑资源键与扩展。
+  documents.dependencies.resources = documents.dependencies.resources.map((resource) => {
+    if (!Array.isArray(resource.owners)) return resource
+    const owners = resource.owners.filter((owner) => {
+      if (!isScenePackageRecord(owner) || owner.ownerType !== 'instance') return true
+      if (owner.domain !== 'threeD' && owner.domain !== 'twoD') return true
+      return typeof owner.instanceId === 'string' && instanceIdsByDomain[owner.domain].has(owner.instanceId)
+    })
+    return owners.length === resource.owners.length ? resource : { ...resource, owners }
+  })
+  // 导入候选和无损保存基线都使用同一份合并结果，源文件只读。
+  return { documents, payload: {
+    ...validated.payload,
+    ...serializeSceneFourPackageDocuments(documents),
+  } }
 }
 
 /** 当前修订只请求一次；不走会额外解析资源地址的编辑器仓库，保留服务器原始四包。 */
@@ -308,10 +330,13 @@ export const importEditorSceneJsonFile = async (
     )
     if (options.signal?.aborted || !options.isActive()) return null
     // 文件替换成功后以用户确认导入的原始四包作为新保全基线，避免下次保存恢复被覆盖的三维内容。
-    retainOriginalScenePackages(current.id, {
-      sceneJson: payload.sceneJson, threeDJson: payload.threeDJson,
-      twoDJson: payload.twoDJson, dependenciesJson: payload.dependenciesJson,
-    })
+    // 区块归属同步到导入后的场景身份，原始字段与地理范围仍保留。
+    const originalChunks = documents.threeD.streaming.chunks
+    if (Array.isArray(originalChunks)) {
+      documents.threeD.streaming = { ...documents.threeD.streaming, chunks: originalChunks.map((chunk) =>
+        isScenePackageRecord(chunk) ? { ...chunk, sceneId: current.id } : chunk) }
+    }
+    retainOriginalScenePackages(current.id, serializeSceneFourPackageDocuments(documents))
     platform.refreshActiveSceneViewportHost(options.host)
     if (result.assetValidation) options.onAssetWarning?.(result.assetValidation.message)
     return result.scene

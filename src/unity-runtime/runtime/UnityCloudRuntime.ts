@@ -11,6 +11,8 @@ export interface UnityRuntimeEventMap {
   transformCommitted: { instanceId: string; transform: SceneTransform; source?: 'gizmo' }
   sceneProgress: { progress: number; stage?: string }
   sceneLoaded: { sceneId: string }
+  /** 播放器本帧期望驻留的完整模型候选集合。 */
+  streamingCandidates: { instanceIds: string[] }
   sceneFailed: { code: string; message: string }
   runtimeError: { code: string; message: string; fatal?: boolean }
 }

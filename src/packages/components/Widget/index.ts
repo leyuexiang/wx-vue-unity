@@ -1,4 +1,5 @@
 import { VCountDownInfo } from './CountDown/config'
+import { VAlarmCardScrollInfo } from './AlarmCardScroll/config'
 import { VFlipperNumberInfo } from './FlipperNumber/config'
 import { VIconInfo } from './Icon/config'
 import { VIframeInfo } from './Iframe/config'
@@ -38,6 +39,8 @@ export default [
   VTextCommonInfo,
   VTextGradientInfo,
   VTextBarrageInfo,
+  // 保留旧仓储场景写入的告警滚动卡名称，沿用原布局和数据配置。
+  VAlarmCardScrollInfo,
   VInputsDateInfo,
   VInputsTabInfo,
   VInputsPaginationInfo,

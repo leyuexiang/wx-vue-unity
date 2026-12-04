@@ -53,6 +53,8 @@ export interface AssembleSceneDefinitionOptions {
   resolvedAssetUrls?: Readonly<Record<string, string>>
   /** 编辑修订可保留缺少运行时地址的植被引用，公开发布分片仍要求已解析地址。 */
   allowUnresolvedVegetationAssets?: boolean
+  /** 固定发布首屏仅由模型引用键建立壳对象，真实资产编号和资源授权在对象激活时补齐。 */
+  allowUnresolvedPublicationModels?: boolean
 }
 
 export interface SceneRuntimeFragmentAssemblyInput {
@@ -595,7 +597,10 @@ const hydrateBillboardImageSources = (
         getString(resolvedAssetUrls[resourceKey]))
       : undefined
     if (resourceUrl) return { ...record, imageSrc: resourceUrl }
-    if (builtinUrl && !getString(record.imageSrc)) return { ...record, imageSrc: builtinUrl }
+    // 已清空的图片与暂未解析的外部图片保留原状，只有旧内置图标占位走注册表回退。
+    if (builtinUrl && !resourceKey && record.imageSrc !== null && !getString(record.imageSrc)) {
+      return { ...record, imageSrc: builtinUrl }
+    }
     return block
   })
   const backgroundResourceKey = getString(appearance.backgroundImageResourceKey)
@@ -629,6 +634,7 @@ const toSceneObject = (
   sceneType: SceneType,
   resourceIndex: ReadonlyMap<string, AssetRef>,
   resolvedAssetUrls: Readonly<Record<string, string>> = {},
+  allowUnresolvedPublicationModels = false,
 ): SceneObject | undefined => {
   const id = getString(target.instanceId) ?? getString(target.id)
   const type = normalizeTargetType(target.targetType ?? target.componentType ?? target.type)
@@ -641,7 +647,9 @@ const toSceneObject = (
    * 兼容依赖包遗漏但正文仍保留编号的历史三维图片：资源解析器已取得最新地址时，
    * 直接在内存中构造图片 AssetRef；该对象只参与本次运行时，不会反向写入保存包。
    */
-  const asset = resourceKeys
+  const modelKey = allowUnresolvedPublicationModels && type === 'model' ? resourceKeys[0] : undefined
+  // 播放器壳对象与挂载命令必须使用同一主资源键，不能用走势图或次级变体代替缺失的模型授权。
+  const loadedAsset = (modelKey ? [modelKey] : resourceKeys)
     .map(
       (key) =>
         resourceIndex.get(key) ??
@@ -650,6 +658,10 @@ const toSceneObject = (
           : undefined),
     )
     .find((item) => item !== undefined)
+  // 定位符只能进入 Unity 草稿壳对象，真正下载必须先取得固定发布资源目录。
+  const asset = loadedAsset ?? (modelKey
+    ? { id: modelKey, kind: 'unity-model' as const, url: `unity-resource://${encodeURIComponent(modelKey)}` }
+    : undefined)
   let metadata = getRecord(content.metadata) ?? getRecord(target.metadata)
   if (type === 'model' && !readModelCollision(metadata)) {
     // 旧导出可能将碰撞字段保存在实例正文而非元数据。这一层只补齐读取值，原有数据仍按原包保全。
@@ -1602,7 +1614,7 @@ export const assembleSceneDefinitionFromRuntimeFragments = (
   ])
   const objects = targetRecords
     .map((target) =>
-      toSceneObject(target, sceneType, resourceIndex, input.options?.resolvedAssetUrls),
+      toSceneObject(target, sceneType, resourceIndex, input.options?.resolvedAssetUrls, input.options?.allowUnresolvedPublicationModels),
     )
     .filter((object): object is SceneObject => object !== undefined)
     .sort((left, right) => left.order - right.order)

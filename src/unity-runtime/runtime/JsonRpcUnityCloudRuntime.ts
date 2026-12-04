@@ -15,6 +15,8 @@ import {
   type UnitySessionInitializePayload,
   type UnitySessionInitializeResponse,
   type UnitySceneSnapshotDto,
+  type UnityPublicationStreamingDelta,
+  type UnityPublicationStreamingReceipt,
   type UnityModelPreviewAction,
   type UnityFirstPersonAction,
   type UnityThreeMapAction,
@@ -118,6 +120,8 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
 
   private sceneId = ''
   private sceneGeneration = 0
+  /** 若候选事件先于载入回执抵达，以播放器主动发送的较新候选为准。 */
+  private streamingEventGeneration = 0
   private sequence = 0
   private weatherRetryEnvelope: ReturnType<JsonRpcUnityCloudRuntime['envelope']> | null = null
   private readonly sessionId = randomId()
@@ -197,12 +201,12 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
     if (!options.keepTransport) await this.transport.disconnect()
   }
 
-  async loadScene(scene: SceneDefinition): Promise<void> {
+  async loadScene(scene: SceneDefinition, options?: { publicationStreaming?: true }): Promise<void> {
     this.weather.suspend()
     const queuedRevision = this.weather.currentRevision
-    return this.schedule(async () => { try { await this.loadSceneCore(scene, queuedRevision) } finally { if (this.capabilities?.features['weather.enviro3']) this.weather.resume() } })
+    return this.schedule(async () => { try { await this.loadSceneCore(scene, queuedRevision, options) } finally { if (this.capabilities?.features['weather.enviro3']) this.weather.resume() } })
   }
-  private async loadSceneCore(scene: SceneDefinition, queuedRevision: number): Promise<void> {
+  private async loadSceneCore(scene: SceneDefinition, queuedRevision: number, options?: { publicationStreaming?: true }): Promise<void> {
     if (this.capabilities?.features['scene.loadDraft'] === false) throw new Error('当前 Unity 播放器尚未支持网页场景对象加载，请更新播放器')
     if (this.capabilities && !this.capabilities.sceneTypes.includes(scene.type)) {
       throw new Error(`当前 Unity 播放器不支持 ${scene.type} 场景，请更新对应端的播放器`)
@@ -221,6 +225,7 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
       sceneType: scene.type,
       objects: scene.objects,
       resources: scene.resources,
+      ...(options?.publicationStreaming ? { publicationStreaming: true } : {}),
       ...(this.capabilities?.features['vegetation.instanced']
         ? { vegetation: (scene.settings.vegetation as VegetationSystemDefinition | null) ?? null } : {}),
       ...(this.capabilities?.features['weather.enviro3'] ? { environment: { weather: this.weather.config, weatherRevision } } : {}),
@@ -228,9 +233,28 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
       ...(scene.streaming ? { streaming: scene.streaming } : {}),
       ...(scene.camera && this.capabilities?.features['camera.control'] ? { camera: scene.camera } : {}),
     }
-    const response = await this.send<UnitySceneSnapshotDto, { weatherState?: WeatherState }>('editor.v1.scene.loadDraft', snapshot)
+    const response = await this.send<UnitySceneSnapshotDto, { weatherState?: WeatherState; streamingCandidates?: string[] }>('editor.v1.scene.loadDraft', snapshot)
     this.assertSuccess(response)
     if (this.capabilities?.features['weather.enviro3'] && response.payload?.weatherState?.acceptedRevision === weatherRevision) this.weather.acknowledge(weatherRevision, response.payload.weatherState)
+    if (options?.publicationStreaming && this.streamingEventGeneration !== this.sceneGeneration &&
+      Array.isArray(response.payload?.streamingCandidates)) {
+      this.emit('streamingCandidates', { instanceIds: response.payload.streamingCandidates })
+    }
+  }
+
+  /** 仅在当前只读发布代次提交模型授权增量，以播放器实际挂载回执为准。 */
+  async applyPublicationStreamingDelta(delta: UnityPublicationStreamingDelta): Promise<UnityPublicationStreamingReceipt> {
+    const response = await this.send<UnityPublicationStreamingDelta, UnityPublicationStreamingReceipt>(
+      'editor.v1.scene.applyStreamingDelta', delta,
+    )
+    this.assertSuccess(response)
+    const receipt = response.payload
+    if (!Array.isArray(receipt?.mountedInstanceIds) || !Array.isArray(receipt?.unmountedInstanceIds) ||
+      (receipt.shownInstanceIds !== undefined && !Array.isArray(receipt.shownInstanceIds)) ||
+      (receipt.hiddenInstanceIds !== undefined && !Array.isArray(receipt.hiddenInstanceIds))) {
+      throw new Error('Unity 发布区块缺少实际挂载回执')
+    }
+    return receipt
   }
 
   /** 将画布逻辑像素归一化后交给 Unity 相机射线，读取 GIS 拖放点的地理落点。 */
@@ -351,6 +375,11 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
       }),
       this.transport.subscribe<UnityRuntimeEventMap['sceneLoaded']>('editor.v1.scene.loaded', (event) => {
         if (this.acceptEvent(event)) this.emit('sceneLoaded', event.payload)
+      }),
+      this.transport.subscribe<UnityRuntimeEventMap['streamingCandidates']>('editor.v1.scene.streamingCandidates', (event) => {
+        if (!this.acceptEvent(event) || !Array.isArray(event.payload?.instanceIds)) return
+        this.streamingEventGeneration = event.sceneGeneration
+        this.emit('streamingCandidates', event.payload)
       }),
       this.transport.subscribe<UnityRuntimeEventMap['sceneFailed']>('editor.v1.scene.failed', (event) => {
         if (this.acceptEvent(event)) this.emit('sceneFailed', event.payload)

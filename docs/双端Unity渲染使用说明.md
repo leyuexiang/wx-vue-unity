@@ -300,11 +300,23 @@ Launcher 没开、席位已满，或它指向的 exe 路径不对时，页面会
 
 在项目根目录运行 `pnpm run build:test148`，网页产物默认输出到 `D:/UnityProject/jtyf-dts-webgpu/artifacts/Builds/latest/frontend-production/candidate/dts`。也可用 `--output-root` 指定同一 D 盘构建根目录内的隔离验收目录。
 
-公开部署参数统一维护在 `config/test148.frontend.json`。场景列表与票据签发走 `/dts-api`，固定发布读取走站点同源的 `/admin-api/dim3d/scene/publication/preview` 及其 `/resources`、`/file`。站点代理须让签发和读取落到同一业务环境，并保留票据请求头。播放器由站点已有的 `/dts/unity-runtime/bootstrap` 提供。当前模型目录从 9449 读取，签名文件由 9444 下载。
+公开部署参数统一维护在 `config/test148.frontend.json`。场景列表与票据签发走 `/dts-api`。固定发布在同源的 `/admin-api/dim3d/scene/publication/preview` 前缀下并行读取 `/sceneBasic`、`/threeD`、`/twoD`，实例激活时调用 `/dependenciesByinstances`，模型文件签发仍走 `/file`。站点代理须保留票据请求头，以同一业务环境签发和读取。播放器由 `/dts/unity-runtime/bootstrap` 提供，须协商固定发布按需加载能力。当前模型目录从 9449 读取，签名文件由 9444 下载。
 
 部署到已有上述代理的加密站点后，直接登录站点打开固定发布预览。预览读取的是该站点业务环境内的发布记录。部署其他环境时沿用同样的代理关系和页面隔离响应头。
 
 构建不会自动上传、切换站点或重新打包 Unity。发布时保留当前页面旧散列资源，核对现场配置后再原子切换静态目录，保留上一版本用于回退。`build-environment.json` 记录本次采用的公开参数。
+
+### 仓储迁移验收
+
+在三维与普通文件元数据共库的隔离入口上传验收资源。目录文件使用 `{"models":["模型资源编号"],"images":["图片文件编号"]}`，模型采用可固定发布的稳定资源编号，图片采用文件编号。以下命令生成独立副本和可复现的映射清单。
+
+```powershell
+node scripts/prepareSceneMigration.mjs 源场景.json 资源目录.json 验收场景.json 资源映射.json
+```
+
+导入验收场景后检查保存、重开、模板实例化与固定发布。旧业务数据通过隔离响应提供。按同一设备、网络和资源映射分别运行五次全量与按需冷启动。记录首次可交互时刻、首批依赖、下载模型和挂载组件数。
+
+用同一批次的网页、播放器、三维服务和网关在隔离环境验收。回退时一并恢复原四项制品和对应代理配置，重新用上一版发布快照复测读取与文件签发。
 
 ## 7. 云渲染流畅度与诊断
 

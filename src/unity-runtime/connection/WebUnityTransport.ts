@@ -281,7 +281,9 @@ export class WebUnityTransport implements UnityTransport {
     const body = JSON.stringify({ jsonrpc: '2.0', method, params: { envelope }, id: envelope.requestId })
     return new Promise((resolve, reject) => {
       // 模型预览同样包含下载、解码和纹理上传，使用与草稿加载一致的超时时间。
-      const timeoutMs = method === 'editor.v1.scene.loadDraft' || method === 'editor.v1.model.preview' ? 120000 : 30000
+      // 模型分批落地包含签名、资源下载与实例化，使用与整场景载入相同的等待预算。
+      const timeoutMs = method === 'editor.v1.scene.loadDraft' || method === 'editor.v1.scene.applyStreamingDelta' ||
+        method === 'editor.v1.model.preview' ? 120000 : 30000
       const timer = window.setTimeout(() => { this.pending.delete(envelope.requestId); reject(new Error(`Unity Web RPC 超时：${method}`)) }, timeoutMs)
       this.pending.set(envelope.requestId, { resolve: resolve as (value: UnityResponseEnvelope<unknown>) => void, reject, timer })
       try { this.player!.SendMessage(this.target, 'ReceiveMessage', body) }

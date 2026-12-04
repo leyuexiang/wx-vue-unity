@@ -39,6 +39,8 @@ export type WidgetConditionRuntimeContext = {
   kind: 'widget'
   widgetId: string
   widget: BaseWidgetConfig
+  /** 固定发布从当前三维会话取模型属性，旧二维入口仍可使用原有模型查找。 */
+  getSceneObject?: SceneStore['getObject']
 }
 
 /** 三维平台对象用领域快照求值，避免 Unity 规则再查询不存在的旧 Three 场景。 */
@@ -220,6 +222,12 @@ const resolveModelValue = (
         : contextObject.store.getObject(targetOnlyUuid)
     if (!targetObject) return null
     const value = resolveSceneObjectModelValue(targetObject, modelValueType)
+    return value === undefined ? null : { objectType: OBJECT_TYPE_ENUM.ModelValue, value }
+  }
+
+  if (isWidgetRuntimeContext(contextObject) && contextObject.getSceneObject) {
+    const targetObject = contextObject.getSceneObject(targetOnlyUuid)
+    const value = targetObject ? resolveSceneObjectModelValue(targetObject, modelValueType) : undefined
     return value === undefined ? null : { objectType: OBJECT_TYPE_ENUM.ModelValue, value }
   }
 

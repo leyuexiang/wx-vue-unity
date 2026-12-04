@@ -19,7 +19,7 @@ import { setEditorSceneObjectInteractiveEventList } from '../editorSceneInteract
 import { assembleSceneDefinitionFromRuntimeFragments } from '../sceneRuntimeFragmentAssembler'
 import { serializeSceneDefinitionToFourPackages, type SceneFourPackagePayload } from '../sceneFourPackage'
 import { releaseOriginalScenePackages, retainOriginalScenePackages } from '../twoDPackagePreservation'
-import { DATA_BINDING_OVERFLOW_METADATA_KEY, SERVER_PERSISTED_DATA_BINDING_LIMIT } from '../dataBindingOverflow'
+import { DATA_BINDING_OVERFLOW_METADATA_KEY } from '../dataBindingOverflow'
 import { DIM3D_TEMPLATE_TYPE } from '@/servers/manual/dim3d/api/template'
 
 const sceneId = '8148'
@@ -221,9 +221,9 @@ describe('旧三维档案的显式字段合并', () => {
       .toHaveProperty('layerKey', 'source')
   })
 
-  it('异步补偿不扩大保存范围，重新合并后重建数据绑定尾部', async () => {
+  it('异步补偿不扩大保存范围，重新合并后把旧镜像中的绑定统一保存到依赖包', async () => {
     const { host, store, commandBus, original, threeD, dependencies, save } = await setup()
-    const fillers = Array.from({ length: SERVER_PERSISTED_DATA_BINDING_LIMIT }, (_, index) => ({
+    const fillers = Array.from({ length: 150 }, (_, index) => ({
       bindingKey: `opaque-${index}`, owner: owner('other'),
     }))
     retainOriginalScenePackages(sceneId, {
@@ -241,9 +241,11 @@ describe('旧三维档案的显式字段合并', () => {
     expect(store.captureSaveEdits().layers.size).toBe(0)
     setEditorSceneObjectDataConfig({ store, commandBus, objectId: 'editable', dataConfig: data('尾部新值') })
     const body = await save()
-    const overflow = JSON.parse(body.sceneJson).metadata[DATA_BINDING_OVERFLOW_METADATA_KEY]
-    expect(overflow).toEqual([expect.objectContaining({
+    expect(JSON.parse(body.sceneJson).metadata).not.toHaveProperty(DATA_BINDING_OVERFLOW_METADATA_KEY)
+    const savedBindings = JSON.parse(body.dependenciesJson).dataBindings
+    expect(savedBindings).toHaveLength(fillers.length + 1)
+    expect(savedBindings).toContainEqual(expect.objectContaining({
       owner: owner('editable'), source: expect.objectContaining({ staticData: [{ value: '尾部新值' }] }),
-    })])
+    }))
   })
 })

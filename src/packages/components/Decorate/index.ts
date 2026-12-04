@@ -15,6 +15,8 @@ import { VBorder12Info } from './Border12/config'
 import { VBorder13Info } from './Border13/config'
 // 使用既有边框键名前缀，让渐变背景自动归入系统资源的边框分类。
 import { VBorderGradientInfo } from './BorderGradient/config'
+import { VBorderBlueStripedBackgroundInfo } from './BorderBlueStripedBackground/config'
+import { VBorderTranslucentBlurredDeepBlueDecoratedInfo } from './BorderTranslucentBlurredDeepBlueDecorated/config'
 // 四角发光边框只配置绿色描边，固定背景由组件内部维护。
 import { VBorderCornerGlowInfo } from './BorderCornerGlow/config'
 // 图片颜色用于毛玻璃叠加，四角和分割线采用独立固定节点避免拉伸变形。
@@ -65,6 +67,9 @@ export default [
   VBorder12Info,
   VBorder13Info,
   VBorderGradientInfo,
+  // 旧场景按组件键恢复蓝色条纹和半透明边框，原配置可直接用于编辑。
+  VBorderBlueStripedBackgroundInfo,
+  VBorderTranslucentBlurredDeepBlueDecoratedInfo,
   VBorderCornerGlowInfo,
   VBorderDividerGlassInfo,
   VBorderSolidDeepGreenInfo,

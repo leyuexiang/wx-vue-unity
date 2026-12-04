@@ -1,7 +1,7 @@
 import type { SceneStreamingConfig } from '@/scene-platform/core/types'
 
 export type SceneType = 'local3d' | 'gis'
-export type SceneObjectType = 'model' | 'image' | 'primitive' | 'light' | 'camera' | 'group'
+export type SceneObjectType = 'model' | 'image' | 'primitive' | 'light' | 'camera' | 'group' | 'billboard'
 
 export interface SceneTransform {
   /** wgs84: position is [longitude degrees, latitude degrees, ellipsoid height metres]; rotation is ENU. */

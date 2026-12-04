@@ -36,6 +36,8 @@ export interface RuntimeCapabilities {
     measure: boolean
     /** 播放器支持创建第一人称起点，并在预览中接管角色与镜头。 */
     firstPerson?: boolean
+    /** 播放器能接收结构化看板并在场景相机中绘制。 */
+    billboard?: boolean
   }
   assets: {
     glb: boolean

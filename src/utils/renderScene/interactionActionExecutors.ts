@@ -141,8 +141,10 @@ const executeInteractionAction = (
   context: InteractionActionExecutionContext,
   snapshot?: ActionParameterSnapshot,
 ): ActionCompletion => {
-  // Unity 草稿对象由 SceneRuntime 直接按稳定编号操作，不经过旧 Three 目标预加载入口。
-  if (context.sceneRuntime) return executePreparedInteractionAction(action, context, snapshot)
+  // 编辑态模型已由播放器持有。固定发布提供目标准备入口，离开视野的目标也要等实际挂载再执行。
+  if (context.sceneRuntime && !getWidgetRuntimePort().prepareSceneObjects) {
+    return executePreparedInteractionAction(action, context, snapshot)
+  }
   const preparation = prepareInteractionObjectTarget(action)
   if (isActionPending(preparation))
     return preparation.then(() => {

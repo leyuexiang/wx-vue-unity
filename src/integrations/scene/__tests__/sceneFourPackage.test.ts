@@ -741,10 +741,12 @@ describe('场景四包转换', () => {
       'dependenciesJson',
     ])
     expect(JSON.parse(payload.sceneJson)).not.toHaveProperty('id')
-    expect(JSON.parse(payload.threeDJson).streaming).toEqual({
-      groups: [],
-      chunks: [],
-      chunkTargets: [],
+    expect(JSON.parse(payload.threeDJson).streaming).toMatchObject({
+      groups: [{ mode: 'near-camera' }],
+      chunks: [
+        { objectIds: ['object-model-001'], assetIds: ['asset-model-001'] },
+        { objectIds: ['object-primitive-001'] },
+      ],
     })
     expect(() => parseSceneFourPackagePayload(payload)).not.toThrow()
     expect(payload.twoDJson).not.toContain('=>')
@@ -1353,15 +1355,27 @@ describe('场景四包转换', () => {
     ])
     expect(firstPayload.twoDJson).not.toContain('token=secret')
 
+    // 模拟验收副本替换物理图片。页面框架仍按原逻辑键定位自己的背景图。
+    const migratedDependencies = {
+      ...savedDependencies,
+      resources: savedDependencies.resources.map((resource) => ({
+        ...resource,
+        assetId: '9001002',
+        metadata: { sourceLabel: '迁移图片' },
+      })),
+    }
     const restored = assembleSceneDefinitionFromRuntimeFragments({
       manifest: {
         fragmentType: 'manifest',
         fragmentKey: 'page-frame-market-resource-scene',
-        contentJson: JSON.stringify(firstPayload),
+        contentJson: JSON.stringify({
+          ...firstPayload,
+          dependenciesJson: JSON.stringify(migratedDependencies),
+        }),
       },
       options: {
         sceneId: scene.id,
-        resolvedAssetUrls: { 'oss-tcm-frame-001': '/runtime/tcm-frame.png' },
+        resolvedAssetUrls: { '9001002': '/runtime/tcm-frame.png' },
       },
     })
     const restoredWidget = (
@@ -1378,7 +1392,7 @@ describe('场景四包转换', () => {
     })
 
     const secondPayload = serializeSceneDefinitionToFourPackages(restored)
-    expect(JSON.parse(secondPayload.dependenciesJson)).toEqual(savedDependencies)
+    expect(JSON.parse(secondPayload.dependenciesJson)).toEqual(migratedDependencies)
     expect(secondPayload.twoDJson).not.toContain('/runtime/tcm-frame.png')
   })
 

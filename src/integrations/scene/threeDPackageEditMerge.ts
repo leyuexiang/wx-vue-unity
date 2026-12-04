@@ -36,6 +36,22 @@ function editedContent(original: unknown, next: JsonRecord) {
 const dependencyMetadataKeys = ['dataConfig', 'statusList', 'interactiveEvent', 'deviceId', 'deviceBinding'] as const
 const instanceMetadataKeys = ['pickable', 'modelCollision'] as const
 
+/** 提取看板可编辑图片槽位对应的稳定编号，保留对象其他用途的依赖。 */
+export function getSavedBillboardResourceKeys(target: JsonRecord): Set<string> {
+  const billboard = readContent(target.contentJson)?.billboard ?? target.billboard
+  const keys = new Set<string>()
+  if (!isRecord(billboard)) return keys
+  if (isRecord(billboard.content)) {
+    for (const block of records(billboard.content.blocks)) {
+      const key = block.type === 'image' ? string(block.imageResourceKey) : undefined
+      if (key) keys.add(key)
+    }
+  }
+  const background = isRecord(billboard.appearance) && string(billboard.appearance.backgroundImageResourceKey)
+  if (background) keys.add(background)
+  return keys
+}
+
 /** 更新实例正文的已编辑字段，清除已迁移到依赖包的同名旧镜像。 */
 export function mergeEditedTarget(
   original: JsonRecord,
@@ -59,7 +75,8 @@ export function mergeEditedTarget(
   const legacyKeys = dependencyMetadataKeys.filter((key) =>
     fields.has(key) || (key === 'deviceBinding' && fields.has('deviceId')) ||
     (key === 'deviceId' && fields.has('deviceBinding')))
-  if (!instanceKeys.length && !legacyKeys.length) return result
+  const editBillboard = fields.has('billboard')
+  if (!instanceKeys.length && !legacyKeys.length && !editBillboard) return result
   const content = readContent(original.contentJson)
   if (original.contentJson != null && !content) throw new Error('实例扩展正文无法解析，不能覆盖原始配置')
   const originalMetadata = isRecord(content?.metadata) ? content.metadata : undefined
@@ -84,6 +101,22 @@ export function mergeEditedTarget(
   if (rootMetadata) result.metadata = patch(rootMetadata, !originalMetadata)
   if (originalMetadata || (instanceKeys.length && !rootMetadata)) {
     result.contentJson = editedContent(original.contentJson, { ...content, metadata: patch(originalMetadata ?? {}, true) })
+  }
+  if (editBillboard) {
+    // 正文和引用同步替换，历史根级镜像不再覆盖新的内容与外观。
+    const nextContent = { ...readContent(result.contentJson) }
+    if (generatedContent?.billboard === undefined) delete nextContent.billboard
+    else nextContent.billboard = generatedContent.billboard
+    delete result.billboard
+    result.contentJson = editedContent(original.contentJson, nextContent)
+    const previousImageKeys = getSavedBillboardResourceKeys(original)
+    const previousRefs = original.resourceRefKeys ?? original.resourceKeys
+    const updatedRefs = Array.isArray(generated.resourceRefKeys) ? generated.resourceRefKeys : []
+    result.resourceRefKeys = [...new Set([
+      ...(Array.isArray(previousRefs) ? previousRefs.filter(key => !previousImageKeys.has(String(key))) : []),
+      ...updatedRefs,
+    ])]
+    delete result.resourceKeys
   }
   return result
 }

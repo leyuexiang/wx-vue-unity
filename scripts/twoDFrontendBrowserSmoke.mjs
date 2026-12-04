@@ -116,8 +116,12 @@ try {
     return results
   }, baseUrl)
   assert.deepEqual(registry.filter(item => !item.loaded), [])
-  assert.equal(registry.length, 107)
-  console.log('107 个有效组件及配置面板加载完成')
+  // 迁移样本新增的旧组件必须保持各自的持久化键，避免以通用占位组件通过总数检查。
+  assert.equal(registry.length, 110)
+  for (const key of ['VAlarmCardScroll', 'VBorderBlueStripedBackground', 'VBorderTranslucentBlurredDeepBlueDecorated']) {
+    assert(registry.some((item) => item.key === key && item.loaded), `迁移组件未注册：${key}`)
+  }
+  console.log(`${registry.length} 个有效组件及配置面板加载完成`)
   let renderedCount = 0
   if (process.env.TWOD_SMOKE_FULL === '1') {
     renderedCount = await page.evaluate(async base => {
@@ -159,7 +163,7 @@ try {
       return count
     }, baseUrl)
     assert.equal(renderedCount, registry.length)
-    console.log('107 个组件逐项创建、绘制、四包恢复和卸载完成')
+    console.log(`${renderedCount} 个组件逐项创建、绘制、四包恢复和卸载完成`)
   }
 
   // 使用真实调度器核对静态映射、面板原位修改和远程响应，避免仅验证配置文件能加载。
