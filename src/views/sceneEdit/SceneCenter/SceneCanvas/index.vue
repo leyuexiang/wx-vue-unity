@@ -205,7 +205,13 @@ const drop = async (event: DragEvent) => {
       const confirmationMessage = templateItem.saveScope === 'twoD'
         ? '应用二维模板将按来源规则覆盖当前场景，并清空原有三维内容，是否继续？'
         : '应用模板将按来源规则覆盖当前场景，是否继续？'
-      await ElMessageBox.confirm(confirmationMessage, '应用模板', { type: 'warning' })
+      // 确认框挂载到页面根节点，显式复用上传场景文件的深色覆盖确认样式。
+      await ElMessageBox.confirm(confirmationMessage, '应用模板', {
+        type: 'warning',
+        customClass: 'scene-edit-template-message-box',
+        confirmButtonText: '确定',
+        cancelButtonText: '取消',
+      })
       stopSceneDataPolling()
       stopChunkProjection()
       const appliedScene = await applyEditorDim3dTemplate(templateItem, { host, isActive: () => !disposed })

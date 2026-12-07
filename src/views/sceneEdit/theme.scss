@@ -1100,9 +1100,8 @@ body.scene-edit-route-open .scene-edit-drawer__header {
 }
 
 /**
- * 应用模板确认框使用编辑器专属深色外观。
- * Element Plus 消息框会传送到 body，因此不能依赖 .scene-edit-theme 后代选择器；同时使用独立类，
- * 确保本组规则只影响“应用模板”这一处确认框，不改变管理页或编辑器其他消息框。
+ * 应用模板与上传场景文件共用编辑器深色覆盖确认样式。
+ * 消息框挂载到页面根节点（body），因此由编辑器路由类和确认框专用类共同限定作用范围。
  */
 body.scene-edit-route-open .scene-edit-template-message-box {
   box-sizing: border-box;
