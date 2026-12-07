@@ -21,6 +21,8 @@ import { getDim3dOssFileById } from '@/servers/manual/dim3d/api/oss'
 /** 编辑器模板卡片的数据结构；保留模板业务编号和快照编号，供后续实例化流程使用。 */
 export interface TemplateResourceItem {
   id: string
+  /** 有值时拖拽从快照目录读取发布四包，兼容文件型模板仍走已有加载链路。 */
+  snapshotTemplateId?: string
   /** 后端明确返回的模板场景编号；缺失时为空，禁止把模板业务编号冒充场景编号。 */
   templateSceneId: string
   name: string
@@ -141,6 +143,7 @@ const toTemplateItem = async (
   const metadata = mergeTemplateMetadata(row, detail)
   return {
     id,
+    ...(row.recordKind === 'SNAPSHOT' ? { snapshotTemplateId: id } : {}),
     templateSceneId: metadata.templateSceneId,
     name: normalizeText(row.templateName) || '未命名模板',
     description: normalizeText(row.templateDesc),
@@ -227,7 +230,11 @@ const loadAllTemplateRows = async (templateType: Dim3dTemplateType) => {
   let snapshotRows: Dim3dTemplatePageVo[] = []
   try {
     // 148 尚未部署新路由时保留旧模板列表；部署后自动合并快照模板。
-    snapshotRows = await loadRows(pageDim3dSceneTemplate)
+    // 独立目录历史响应没有来源字段，从请求路径标记快照，避免用场景编号查运营端草稿。
+    snapshotRows = (await loadRows(pageDim3dSceneTemplate)).map((row) => ({
+      ...row,
+      recordKind: 'SNAPSHOT',
+    }))
   } catch {
     snapshotRows = []
   }

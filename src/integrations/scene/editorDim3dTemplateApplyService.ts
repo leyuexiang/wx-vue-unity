@@ -1,17 +1,19 @@
 import { type SceneCommand, type SceneDefinition, type SceneRepository, type ViewportHost } from '@/scene-platform'
-import type { Dim3dTemplateSaveScope } from '@/servers/manual/dim3d/api/template'
+import { getDim3dSceneTemplateApplication, type Dim3dTemplateSaveScope } from '@/servers/manual/dim3d/api/template'
 import {
   loadEditorSceneDefinition,
   loadEditorSceneDefinitionIntoHost,
   type LoadEditorSceneDefinitionOptions,
 } from './editorSceneLoadAdapter'
-import { createDim3dSceneRepository } from './dim3dSceneRepository'
+import { parseFourPackageRevision } from './dim3dSceneRepository'
 import { refreshActiveSceneViewportHost } from './editorScenePlatformHost'
 import { createDefaultSceneCoordinateSystem, serializeSceneDefinitionToFourPackages } from './sceneFourPackage'
 import { retainOriginalScenePackages } from './twoDPackagePreservation'
 import { ensureEnabledEditorSceneWeather } from './editorSceneWeatherAdapter'
 
 export interface ApplyEditorDim3dTemplateInput {
+  /** 快照目录编号仅用于专用发布快照接口，历史文件型模板没有这个字段。 */
+  snapshotTemplateId?: string
   /** 模板快照对应的场景编号；不能使用模板资源业务编号代替。 */
   templateSceneId: string
   /** 列表兼容数据可能缺失该字段；应用前必须由服务层做最终校验。 */
@@ -23,10 +25,22 @@ export interface ApplyEditorDim3dTemplateOptions {
   isActive?: () => boolean
   /** 测试可注入宿主；生产路径使用当前画布持有的真实宿主。 */
   host: ViewportHost
-  /** 测试可注入仓储；生产路径通过场景详情接口读取模板当前四包。 */
+  /** 测试可注入仓储；常规快照模板使用专用接口，历史文件型模板沿用场景仓储。 */
   repository?: Pick<SceneRepository, 'load'>
   /** 测试可截获二维仓库应用，生产路径使用现有二维组件恢复入口。 */
   applyWidgetFragment?: LoadEditorSceneDefinitionOptions['applyWidgetFragment']
+}
+
+/** 发布快照缺失或返回了错误的场景编号时终止覆盖，避免按普通场景的空草稿处理。 */
+const loadPublishedTemplate = async (id: string, templateSceneId: string) => {
+  const response = await getDim3dSceneTemplateApplication(id)
+  if (response.code !== 200) throw new Error(response.msg || '模板发布快照读取失败')
+  const detail = response.data
+  if (!detail?.publishedRevision || detail.sceneId !== templateSceneId) {
+    throw new Error('模板发布快照缺失或场景编号不一致')
+  }
+  // 当前场景接收可编辑配置，植被等绑定来源场景的发布产物沿用已有复制清理规则。
+  return parseFourPackageRevision(detail, detail.publishedRevision, { copyVegetation: true })
 }
 
 /**
@@ -102,8 +116,11 @@ export const applyEditorDim3dTemplate = async (
   if (!input.saveScope) throw new Error('当前模板缺少有效的保存范围，无法应用')
 
   const currentScene = options.host.getStore().getScene()
+  const snapshotTemplateId = input.snapshotTemplateId
   const templateLoadResult = await loadEditorSceneDefinition(templateSceneId, {
-    repository: options.repository ?? createDim3dSceneRepository(),
+    repository: options.repository ?? (snapshotTemplateId
+      ? { load: (sceneId) => loadPublishedTemplate(snapshotTemplateId, sceneId) }
+      : undefined),
   })
   if (!templateLoadResult.scene) throw new Error('模板接口未返回可应用的场景内容')
   if (options.isActive && !options.isActive()) throw new Error('模板应用已随页面关闭取消')

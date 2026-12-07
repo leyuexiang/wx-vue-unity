@@ -1,6 +1,7 @@
 import request from '@/request.ts'
 import { getDim3dHeaders } from './auth'
 import { DIM3D_PLATFORM_API_PREFIX } from './constants'
+import type { Dim3dSceneDetailResponse } from './scene'
 
 /** 模板所属业务类型。两个值由产品固定，不再依赖系统字典接口动态下发。 */
 export const DIM3D_TEMPLATE_TYPE = Object.freeze({
@@ -38,6 +39,8 @@ export interface Dim3dTemplatePageParams {
 
 /** 模板列表记录。接口未返回的展示字段由页面适配层统一降级为占位文案。 */
 export interface Dim3dTemplatePageVo {
+  /** 合并目录返回记录来源，独立快照目录由调用方补齐该标识。 */
+  recordKind?: 'FILE' | 'SNAPSHOT'
   id?: string | number
   templateName?: string
   templateDesc?: string
@@ -215,6 +218,14 @@ export async function getDim3dSceneTemplateInfo(id: string, options?: Record<str
     },
   )
   return normalizeTemplateDetail(response)
+}
+
+/** 按快照目录编号读取可应用的发布版本，沿用当前登录端鉴权。 */
+export function getDim3dSceneTemplateApplication(id: string) {
+  return request<Dim3dSceneDetailResponse>(
+    `${DIM3D_SCENE_TEMPLATE_API_PREFIX}/application/${encodeURIComponent(id)}`,
+    { method: 'GET', headers: getDim3dHeaders(), passAuth: true, suppressNotFoundNotification: true },
+  )
 }
 
 /** 快照模板使用场景目录编号编辑基础信息，沿用当前登录端的路径分流。 */

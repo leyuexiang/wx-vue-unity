@@ -39,9 +39,16 @@ it('编辑器的文件型和快照模板分页只返回已上线的资源', asyn
 
   const groups = await loadDim3dTemplateGroups()
   expect(groups.map(({ name }) => name)).toEqual(['智慧园区'])
-  const names = groups.flatMap(({ children }) => children.map(({ name }) => name))
+  const templates = groups.flatMap(({ children }) => children)
+  const names = templates.map(({ name }) => name)
   expect(names).not.toContain('文件下线模板')
   expect(names).not.toContain('快照下线模板')
   expect(names).toHaveLength(202)
   expect(names).toEqual(expect.arrayContaining(['文件上线模板101', '快照上线模板101']))
+  // 拖拽载荷保留快照目录编号，历史文件型记录继续使用原场景编号。
+  expect(templates.find(({ name }) => name === '快照上线模板101')).toMatchObject({
+    snapshotTemplateId: '2101',
+    templateSceneId: '4101',
+  })
+  expect(templates.find(({ name }) => name === '文件上线模板101')).not.toHaveProperty('snapshotTemplateId')
 })

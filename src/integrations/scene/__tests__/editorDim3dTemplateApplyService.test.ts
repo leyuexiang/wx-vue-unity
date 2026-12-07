@@ -13,6 +13,9 @@ import { serializeSceneDefinitionToFourPackages } from '../sceneFourPackage'
 import { assembleSceneDefinitionFromRuntimeFragments } from '../sceneRuntimeFragmentAssembler'
 import { getPersistableWeatherConfig } from '../editorSceneWeatherAdapter'
 
+const { request } = vi.hoisted(() => ({ request: vi.fn() }))
+vi.mock('@/request.ts', () => ({ default: request }))
+
 const buildLocalScene = (id: string, overrides: Partial<SceneDefinition> = {}) =>
   createSceneDefinition({
     id,
@@ -45,7 +48,47 @@ const buildHost = (currentScene: SceneDefinition) =>
   }) as unknown as ViewportHost
 
 describe('编辑器应用三维模板服务', () => {
-  it('通过模板场景编号请求详情，解析后使用当前场景编号整体替换', async () => {
+  it('使用模板目录编号读取发布四包，并保留租户当前场景编号', async () => {
+    const currentScene = buildLocalScene('tenant-scene')
+    const host = buildHost(currentScene)
+    const templateSceneId = '9007199254740995'
+    const snapshotTemplateId = '9007199254740993'
+    const templateScene = buildLocalScene(templateSceneId, { name: '已发布模板' })
+    request.mockReset().mockResolvedValueOnce({
+      code: 200,
+      data: {
+        sceneId: templateSceneId,
+        name: templateScene.name,
+        publishedRevision: serializeSceneDefinitionToFourPackages(templateScene),
+      },
+    })
+
+    const applied = await applyEditorDim3dTemplate(
+      { snapshotTemplateId, templateSceneId, saveScope: 'all' },
+      { host, applyWidgetFragment: async () => undefined },
+    )
+
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(new RegExp(`/dim3d/scene/template/application/${snapshotTemplateId}$`)),
+      expect.objectContaining({ method: 'GET' }),
+    )
+    expect(applied).toMatchObject({ id: currentScene.id, name: templateScene.name })
+    expect(host.replaceScene).toHaveBeenCalledOnce()
+  })
+
+  it('模板已经下线时保留当前草稿，并且不回退读取运营场景', async () => {
+    const host = buildHost(buildLocalScene('tenant-draft'))
+    request.mockReset().mockResolvedValueOnce({ code: 404, msg: '模板已下线或发布快照不可用' })
+
+    await expect(applyEditorDim3dTemplate(
+      { snapshotTemplateId: '41', templateSceneId: '42', saveScope: 'all' },
+      { host },
+    )).rejects.toThrow('模板已下线或发布快照不可用')
+    expect(request).toHaveBeenCalledOnce()
+    expect(host.replaceScene).not.toHaveBeenCalled()
+  })
+
+  it('历史文件型模板按原场景编号加载并使用当前场景编号整体替换', async () => {
     const currentScene = buildLocalScene('current-scene')
     const templateWeather = createEnviroWeatherEffect({ ...createDefaultEnviroWeatherConfig(), presetId: 'rain' })
     const templateScene = buildLocalScene('template-scene', {
