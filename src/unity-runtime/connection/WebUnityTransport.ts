@@ -22,6 +22,8 @@ type UnityMessage = CustomEvent<{ canvas: HTMLCanvasElement; target: string; mes
 type WebUnityTransportOptions = {
   /** 构建完成后清除进度文案，并将后续业务启动状态留在内部处理。 */
   hideBusinessStartupStatus?: boolean
+  /** 仅构建阶段有播放器提供的百分比，进入业务初始化后清除刻度。 */
+  onBuildProgress?: (percentage: number | undefined) => void
 }
 
 declare global {
@@ -98,6 +100,7 @@ export class WebUnityTransport implements UnityTransport {
   }
 
   private async start(): Promise<void> {
+    this.options.onBuildProgress?.(undefined)
     this.onStatus?.('读取 Unity Web 部署配置')
     const token = authContext.getAccessToken()
     const clientId = authContext.getClientId()
@@ -150,6 +153,7 @@ export class WebUnityTransport implements UnityTransport {
     if (this.closed) throw new Error('Unity Web 页面已关闭')
     if (!window.createUnityInstance) throw new Error('Unity Web 加载器没有 createUnityInstance')
     this.onStatus?.('加载 Unity Web 构建')
+    let lastPercentage = -1
     const loadingPlayer = window.createUnityInstance(this.canvas, {
       dataUrl: bootstrap.build.dataUrl,
       frameworkUrl,
@@ -159,12 +163,19 @@ export class WebUnityTransport implements UnityTransport {
       streamingAssetsUrl: bootstrap.build.streamingAssetsUrl,
     }, (progress) => {
       // 播放器创建完成或关闭后忽略迟到的进度，避免重新显示已清除的加载提示。
-      if (!this.closed && !this.player) this.onStatus?.(`加载 Unity Web 构建 ${Math.round(progress * 100)}%`)
+      if (this.closed || this.player || !Number.isFinite(progress)) return
+      const percentage = Math.round(Math.min(1, Math.max(0, progress)) * 100)
+      // 合并同一刻度的重复回调，播放器阶段内的进度条只向前推进。
+      if (percentage <= lastPercentage) return
+      lastPercentage = percentage
+      this.options.onBuildProgress?.(percentage)
+      this.onStatus?.(`加载 Unity Web 构建 ${percentage}%`)
     })
     this.loadingPlayer = loadingPlayer
     const player = await withTimeout(loadingPlayer, 'Unity Web 构建加载', 180000)
     if (this.closed) throw new Error('Unity Web 页面已关闭')
     this.player = player
+    this.options.onBuildProgress?.(undefined)
     await this.startBusiness(bootstrap)
   }
 

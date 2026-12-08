@@ -7,6 +7,7 @@ import { BaseSceneRuntime } from '@/scene-platform/runtime/baseSceneRuntime'
 import type { UnityTransport } from '../connection/UnityTransport'
 import { LegacyUnityTransport, type LegacySessionConfig } from '../connection/LegacyUnityTransport'
 import { waitForCloudRuntimeReady } from '../connection/waitForCloudRuntimeReady'
+import { waitForCloudVideoFrame } from '../connection/waitForCloudVideoFrame'
 import { WebUnityTransport } from '../connection/WebUnityTransport'
 import { JsonRpcUnityCloudRuntime, type UnityCameraAction } from './JsonRpcUnityCloudRuntime'
 import {
@@ -47,6 +48,8 @@ export interface UnityEditorSceneRuntimeOptions {
   getHost: () => ViewportHost | null
   /** 报告当前渲染提示，空字符串清除画布上的状态。 */
   onStatus: (message: string) => void
+  /** 网页播放器构建阶段的真实进度，业务初始化与云渲染等待阶段不提供刻度。 */
+  onBuildProgress?: (percentage: number | undefined) => void
   onWarnings?: (messages: string[]) => void
   /** 云渲染连接确认失败且通道清理完毕后通知编辑页；正常退出、短暂抖动及普通业务报错不会触发。 */
   onDisconnected?: (message: string) => void
@@ -58,6 +61,8 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
   private unity: JsonRpcUnityCloudRuntime | null = null
   private readonly unsubscribe: Array<() => void> = []
   private video: HTMLVideoElement | null = null
+  /** 新视频会话才等待场景首帧，后续编辑操作继续沿用当前已呈现的画面。 */
+  private cloudVideoStartup: AbortController | null = null
   private operations = Promise.resolve()
   private focusSelectionVersion = 0
   private readonly programmaticUpdates = new Set<string>()
@@ -356,6 +361,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
       this.unsubscribe.push(() => window.removeEventListener('mouseup', onReleaseOutsideVideo, true))
       container.append(video)
       this.video = video
+      this.cloudVideoStartup = new AbortController()
       const transport = new LegacyUnityTransport(this.options.cloudConfig, video)
       this.transport = transport
       this.unsubscribe.push(transport.onSnapshot((snapshot) => {
@@ -367,7 +373,9 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
       await waitForCloudRuntimeReady(transport)
     } else {
       if (!this.options.webBootstrapUrl) throw new Error('Unity Web 部署配置尚未提供')
-      this.transport = new WebUnityTransport(container, this.options.webBootstrapUrl, this.options.onStatus)
+      this.transport = new WebUnityTransport(container, this.options.webBootstrapUrl, this.options.onStatus, {
+        onBuildProgress: this.options.onBuildProgress,
+      })
       await this.transport.connect()
     }
     await this.connectProtocol()
@@ -471,6 +479,14 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     if (imageryTarget && this.cameraAvailable && !this.isThreeMapActive) {
       await this.controlCamera({ action: 'visit', waypoint: imageryTarget })
       if (this.disposed || this.unity !== connection || epoch !== this.sceneEpoch) return
+    }
+    const startup = this.cloudVideoStartup
+    if (startup && this.video) {
+      // 遮罩由宿主的加载状态控制，视频在遮罩下继续解码，收到场景新帧后再向宿主报告完成。
+      this.options.onStatus('正在等待云渲染画面')
+      await waitForCloudVideoFrame(this.video, startup.signal)
+      if (this.disposed || this.unity !== connection || epoch !== this.sceneEpoch) return
+      this.cloudVideoStartup = null
     }
     this.reportDeferredObjects()
     // 场景已可操作，清除加载提示。资源告警由独立回调继续显示。
@@ -808,6 +824,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
       if (this.disposed) return
       if (keepPlayer) await this.connectProtocol()
       else {
+        this.cloudVideoStartup?.abort()
         this.transport = null; this.video?.remove(); this.video = null
         await this.mount(container)
       }
@@ -1126,6 +1143,8 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     this.deferredDescendants.clear()
     this.projectedInstanceIds = null
     this.objectInteractionListeners.clear()
+    this.cloudVideoStartup?.abort()
+    this.cloudVideoStartup = null
     this.video?.remove()
     this.video = null
     this.renderContainer = null

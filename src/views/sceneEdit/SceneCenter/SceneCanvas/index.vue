@@ -57,6 +57,7 @@ const vegetationViewport = useVegetationViewportSelection(stage, renderSurface)
 const sceneObjectSelection = inject(STRUCTURE_SCENE_OBJECT_SELECTION_KEY, null)
 const dimensions = ref({ width: 0, height: 0 })
 const loading = ref(true)
+const buildProgress = ref<number>()
 const runtimeMessage = ref('')
 const runtimeWarnings = ref<string[]>([])
 const loadError = ref('')
@@ -374,6 +375,10 @@ onMounted(async () => {
         webBootstrapUrl: props.renderMode === 'webgpu' ? unityRenderConfig.webgpu.bootstrapUrl : undefined,
         getHost: () => host,
         onStatus: (message) => { runtimeMessage.value = message },
+        onBuildProgress: (percentage) => {
+          // 只更新当前画布的加载动画，卸载后忽略迟到进度。
+          if (!disposed && loading.value) buildProgress.value = percentage
+        },
         onWarnings: (messages) => { runtimeWarnings.value = messages },
         onDisconnected: (message) => {
           // 卸载后的迟到通知不得影响后续编辑页；先停业务轮询，再交给父组件退出。
@@ -480,10 +485,10 @@ defineExpose({ stopSceneDataPolling, restartSceneDataPolling, loadSceneChunk, un
     @pointercancel.capture="vegetationViewport.cancel"
     @pointerleave="vegetationViewport.cancel"
   >
-    <div id="scene-render" ref="stage" class="scene-edit-canvas-stage" :style="stageStyle">
-      <div ref="renderSurface" class="scene-edit-render-surface" />
+    <div id="scene-render" ref="stage" class="scene-edit-canvas-stage" :style="stageStyle" :inert="!!props.renderMode && loading">
+      <div v-show="!loadError" ref="renderSurface" class="scene-edit-render-surface" />
       <LayerDOM />
-      <div v-if="props.renderMode && runtimeMessage && !loadError" class="scene-edit-render-status">{{ runtimeMessage }}</div>
+      <div v-if="props.renderMode && !loading && runtimeMessage && !loadError" class="scene-edit-render-status">{{ runtimeMessage }}</div>
       <div v-if="props.renderMode && runtimeWarnings.length && !loadError" class="scene-edit-render-warning" role="status">
         <div v-for="message in runtimeWarnings" :key="message">{{ message }}</div>
       </div>
@@ -493,8 +498,10 @@ defineExpose({ stopSceneDataPolling, restartSceneDataPolling, loadSceneChunk, un
         <button type="button" @click="reloadScene">重新加载</button>
       </div>
     </div>
+    <!-- 在等比舞台外遮住整个视口，分栏和舞台缩放不会改变加载动画尺寸。 -->
+    <Loading v-if="props.renderMode" cover :loading="loading" :percentage="buildProgress" loading-text="正在加载场景" />
   </div>
-  <Loading :loading="loading" :percentage="loading ? 0 : 100" />
+  <Loading v-if="!props.renderMode" :loading="loading" />
 </template>
 <style scoped>
 .scene-edit-canvas-viewport { position: relative; width: 100%; height: 100%; overflow: hidden; background: var(--scene-edit-canvas-bg, #17191d); }

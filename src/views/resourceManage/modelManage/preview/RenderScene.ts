@@ -16,11 +16,11 @@ export default class RenderScene {
   private ready = false
   private requestVersion = 0
 
-  constructor(private readonly container: HTMLElement, private readonly onStatus: (message: string) => void) {
-    // 播放器启动后隐藏内部初始化状态，模型真正开始加载时再显示模型进度。
-    this.transport = new WebUnityTransport(container, unityRenderConfig.webgpu.bootstrapUrl, (message) => {
-      if (!this.disposed) this.onStatus(message)
-    }, { hideBusinessStartupStatus: true })
+  constructor(private readonly container: HTMLElement, reportBuildProgress: (percentage: number | undefined) => void) {
+    // 只转发网页构建的真实进度，播放器启动后由遮罩继续显示无刻度动画。
+    this.transport = new WebUnityTransport(container, unityRenderConfig.webgpu.bootstrapUrl, undefined, {
+      onBuildProgress: (percentage) => { if (!this.disposed) reportBuildProgress(percentage) },
+    })
     this.runtime = new JsonRpcUnityCloudRuntime(this.transport)
   }
 
@@ -48,7 +48,6 @@ export default class RenderScene {
     const version = ++this.requestVersion
     await this.init()
     if (this.disposed || version !== this.requestVersion) return false
-    this.onStatus('正在加载模型')
     if (resourceId) {
       // 当前发布资源由播放器已有提供器校验完整闭包，不能把私有桶路径拼接到旧对象存储。
       await this.runtime.controlModelPreview({ action: 'load', resourceId, background: this.backgroundColor() })

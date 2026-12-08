@@ -25,12 +25,13 @@
           <i class="model-preview-dialog__status-dot" aria-hidden="true" />
           {{ statusLabel }}
         </span>
-        <div ref="modelBoxRef" class="model-preview-dialog__canvas" />
-        <!-- 播放器清空启动文案后移除整个提示层，业务等待期间仍可单独显示错误和重试。 -->
-        <div v-if="(loading && loadingMessage) || errorMessage" class="model-preview-dialog__loading" :role="errorMessage ? 'alert' : 'status'">
-          <span>{{ errorMessage || loadingMessage }}</span>
-          <el-button v-if="errorMessage" size="small" @click="retryPreview">重新加载</el-button>
-        </div>
+        <div ref="modelBoxRef" class="model-preview-dialog__canvas" :inert="loading || !!errorMessage" />
+        <!-- 播放器构建进度清空后，遮罩仍显示流动进度条，直到模型装载完成。 -->
+        <Loading cover :loading="loading" :percentage="buildProgress" loading-text="正在加载模型预览" :error-text="errorMessage">
+          <template #errorActions>
+            <el-button size="small" @click="retryPreview">重新加载</el-button>
+          </template>
+        </Loading>
         <div class="model-preview-dialog__hint">
           <button type="button" aria-label="恢复模型视角" :disabled="!modelReady" @click="resetView">
             <el-icon><Refresh /></el-icon>
@@ -58,6 +59,7 @@
 
 <script setup lang="ts">
 import { Close, Refresh } from '@element-plus/icons-vue'
+import Loading from '@/components/Loading/index.vue'
 import RenderScene from './RenderScene'
 
 interface Props {
@@ -122,7 +124,7 @@ const handleEdit = () => { close(); emit('edit') }
 
 const modelBoxRef = ref<HTMLElement>()
 const loading = ref(true)
-const loadingMessage = ref('正在准备网页播放器')
+const buildProgress = ref<number>()
 const renderError = ref('')
 const modelReady = ref(false)
 const errorMessage = computed(() => props.sourceError || renderError.value)
@@ -143,7 +145,6 @@ const loadModel = async () => {
   loading.value = true
   try {
     if (!props.path && !props.resourceId) {
-      loadingMessage.value = '正在读取模型资源'
       await scene.clearModel()
       return
     }
@@ -165,12 +166,8 @@ const handleDialogOpened = async () => {
   if (!props.visible || !modelBoxRef.value || renderer) return
   opened = true
   const currentGeneration = ++generation
-  renderError.value = ''
-  // 重开和重试都重新显示构建前的提示，避免沿用上一次启动结束后的空文案。
-  loadingMessage.value = '正在准备网页播放器'
-  loading.value = true
-  const scene = new RenderScene(modelBoxRef.value, (message) => {
-    if (renderer === scene && props.visible) loadingMessage.value = message
+  const scene = new RenderScene(modelBoxRef.value, (percentage) => {
+    if (renderer === scene && props.visible) buildProgress.value = percentage
   })
   renderer = scene
   // 观察器随每次视口创建，重试加载时也能重新监听主题。
@@ -198,6 +195,10 @@ const clearScene = () => {
   opened = false
   initialized = false
   modelReady.value = false
+  // 关闭和重试时先恢复遮罩，下一次弹窗打开动画期间也不会露出上一次的画布。
+  loading.value = true
+  buildProgress.value = undefined
+  renderError.value = ''
   themeObserver?.disconnect()
   themeObserver = null
   const scene = renderer
@@ -320,10 +321,18 @@ onBeforeUnmount(clearScene)
   /* 亮色复用管理页的浅灰内层面板色，与白色弹窗区分；播放器读取同一变量同步清屏色。
    * 暗色仍由上方主题选择器覆盖，避免输入框的纯白背景抹掉预览区域层次。 */
   --model-preview-background: var(--manage-color-panel-deep, #f6f8f9);
+  --loading-cover-background: var(--model-preview-background);
+  --loading-cover-text: var(--manage-color-text-secondary, #6b7280);
+  --loading-cover-accent: #51a195;
 }
 .model-preview-dialog__canvas {
   width: 100%;
   height: 100%;
+}
+
+/* 遮罩下的画布保留尺寸，圆角边缘也不会与启动画面的像素混色。 */
+.model-preview-dialog__canvas[inert] {
+  opacity: 0;
 }
 
 /* 画布由网页播放器动态生成；块级显示可消除画布基线带来的底部空隙。 */
@@ -367,22 +376,6 @@ onBeforeUnmount(clearScene)
   height: 4px;
   background: currentcolor;
   border-radius: 50%;
-}
-.model-preview-dialog__loading {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  font-size: 14px;
-  line-height: 20px;
-  color: var(--manage-color-text-secondary, #6b7280);
-  transform: translate(-50%, -50%);
-  z-index: 2;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  align-items: center;
-  width: calc(100% - 48px);
-  text-align: center;
 }
 .model-preview-dialog__hint {
   position: absolute;

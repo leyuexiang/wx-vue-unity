@@ -1,6 +1,13 @@
 <template>
   <div ref="viewportRef" class="scene-preview-stage-viewport" data-three-map-background-host>
-    <div ref="stageRef" class="scene-preview-stage" :class="runtimeStageClass" :style="stageStyle">
+    <div
+      v-show="!fixedPublicationPreview || loadingInfo.loading || previewAccessState === 'ready'"
+      ref="stageRef"
+      class="scene-preview-stage"
+      :class="runtimeStageClass"
+      :style="stageStyle"
+      :inert="fixedPublicationPreview && loadingInfo.loading"
+    >
       <div
         id="preview-runtime"
         ref="runtimeHostRef"
@@ -51,8 +58,10 @@
         <el-button v-if="fixedLoginRequired" type="primary" @click="loginForFixedPublication">前往登录</el-button>
       </template>
     </section>
+    <!-- 固定发布使用网页播放器，先完整覆盖舞台，加载失败后由访问状态面板接管。 -->
+    <Loading v-if="fixedPublicationPreview" cover :loading="loadingInfo.loading" :percentage="buildProgress" loading-text="正在加载场景" />
   </div>
-  <Loading :percentage="loadingInfo.percentage" :loading="loadingInfo.loading" />
+  <Loading v-if="!fixedPublicationPreview" :loading="loadingInfo.loading" />
 </template>
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, readonly, ref, watch } from 'vue'
@@ -160,7 +169,8 @@ const previewAccessState = ref<PreviewAccessState>('loading')
 const previewAccessMessage = ref('')
 const previewPassword = ref('')
 const previewPasswordSubmitting = ref(false)
-const fixedLoginRequired = computed(() => previewAccessState.value === 'need-login' && Boolean(getFixedPublicationId()))
+const fixedPublicationPreview = computed(() => Boolean(getFixedPublicationId()))
+const fixedLoginRequired = computed(() => previewAccessState.value === 'need-login' && fixedPublicationPreview.value)
 
 const loginForFixedPublication = () => {
   try {
@@ -185,9 +195,9 @@ const previewAccessTitle = computed(
 )
 
 const loadingInfo = reactive({
-  percentage: 0,
-  loading: false,
+  loading: true,
 })
+const buildProgress = ref<number>()
 
 const stageStyle = computed(() => ({
   width: `${stageLayout.width}px`,
@@ -302,6 +312,7 @@ const mountSceneDefinitionPreview = async (
   session: ScenePreviewSession | undefined,
   fixed?: FixedPublication,
 ) => {
+  buildProgress.value = undefined
   const identity = authContext.get()
   const fixedResources = fixed?.resources
   const controller = createScenePreviewRuntimeLoader({
@@ -324,6 +335,10 @@ const mountSceneDefinitionPreview = async (
         publicationResources: fixedResources,
         publicationStreaming: Boolean(fixed.fragmentApi),
         getHost: () => null,
+        onBuildProgress: (percentage) => {
+          // 访问票据重试和离开页面后，旧播放器的回调不能更新当前进度条。
+          if (!previewClosed && previewRuntimeController === controller) buildProgress.value = percentage
+        },
         onStatus: (message) => {
           // 分批激活失败会自动重试，保留播放器报告供发布验收定位。
           if (message.includes('按需加载失败') || message.includes('缺少冻结')) {
@@ -620,7 +635,6 @@ const submitPreviewPassword = async () => {
 onMounted(async () => {
   window.addEventListener('pagehide', clearPreviewAuthOnExit)
   window.addEventListener('beforeunload', clearPreviewAuthOnExit)
-  loadingInfo.loading = true
   resizeObserver = new ResizeObserver(updateStageLayout)
   if (viewportRef.value) {
     resizeObserver.observe(viewportRef.value)

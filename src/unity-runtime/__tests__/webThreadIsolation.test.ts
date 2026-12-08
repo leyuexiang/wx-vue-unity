@@ -116,6 +116,7 @@ describe('Unity native thread prerequisites', () => {
     let status = 'preparing-native-manifest'
     let reportProgress: ((progress: number) => void) | undefined
     const onStatus = vi.fn()
+    const onBuildProgress = vi.fn()
     const configureBusiness = vi.fn()
     const canvas = Object.assign(new EventTarget(), {
       style: {}, remove: vi.fn(), jtyfBusinessChannelTarget: '',
@@ -126,12 +127,17 @@ describe('Unity native thread prerequisites', () => {
       _canvas: HTMLCanvasElement, _config: object, progress?: (value: number) => void,
     ) => {
       reportProgress = progress
+      progress?.(0)
+      progress?.(0.42)
+      progress?.(0.424)
+      progress?.(0.2)
+      progress?.(Number.NaN)
       progress?.(1)
       return { SendMessage: vi.fn(), Quit: vi.fn().mockResolvedValue(undefined) }
     } })
     appendLoader.mockImplementation((script) => { script.onload?.(new Event('load')) })
     const transport = new WebUnityTransport({ append: appendPlayer } as unknown as HTMLElement, '/bootstrap', onStatus,
-      { hideBusinessStartupStatus: hide })
+      { hideBusinessStartupStatus: hide, onBuildProgress })
     const connection = transport.connect()
     // 保留早期拒绝处理，在断言失败时也能清理尚未结束的连接。
     void connection.catch(() => undefined)
@@ -140,9 +146,12 @@ describe('Unity native thread prerequisites', () => {
       await vi.waitFor(() => expect(configureBusiness).toHaveBeenCalledOnce())
       expect(onStatus).toHaveBeenCalledWith('加载 Unity Web 构建 100%')
       expect(onStatus).toHaveBeenLastCalledWith(expected)
+      // 进度条接收真实、递增的整数刻度，业务启动期间切回无刻度动画。
+      expect(onBuildProgress.mock.calls).toEqual([[undefined], [0], [42], [100], [undefined]])
       // 处理迟到的构建回调和仍在等待的业务状态，两者都不能恢复已隐藏的启动文案。
       reportProgress?.(1)
       canvas.dispatchEvent(new Event('jtyf-art-startup-status'))
+      expect(onBuildProgress).toHaveBeenCalledTimes(5)
       if (hide) expect(onStatus).toHaveBeenLastCalledWith('')
 
       status = failure ? 'native-manifest-failed' : 'business-ready'
