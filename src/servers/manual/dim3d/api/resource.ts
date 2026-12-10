@@ -1,9 +1,26 @@
 import request from '@/request.ts'
 import { getDim3dHeaders } from './auth'
 import { DIM3D_ADMIN_API, DIM3D_AMM_PREFIX, DIM3D_API_PREFIX, DIM3D_PLATFORM_API_PREFIX } from './constants'
+import type { Dim3dModelPageVo } from './model'
+
+export type Dim3dModelUploadSource = 'WEB' | 'UNITY_EDITOR'
+
+/** 来源记录创建入口，格式和修订由文件资源返回。历史数据的任一字段都可能缺失。 */
+export interface Dim3dModelFileMetadata {
+  uploadSource?: Dim3dModelUploadSource | null
+  contentFormat?: string | null
+  revision?: string | null
+}
+
+/** 来源文案只使用服务端声明，不从格式、路径或文件名推断历史来源。 */
+export function getDim3dModelUploadSourceLabel(source?: Dim3dModelUploadSource | null): string {
+  if (source === 'WEB') return '网页上传'
+  if (source === 'UNITY_EDITOR') return 'Unity 编辑器'
+  return '来源未知'
+}
 
 /** 模型资源元信息，resourceRelativePath 是 amm 桶内相对路径，不是完整 URL。 */
-export interface Dim3dResourceInfo {
+export interface Dim3dResourceInfo extends Dim3dModelFileMetadata {
   id?: string | number
   resourceName?: string
   resourceType?: string
@@ -46,9 +63,48 @@ export function buildDim3dResourceUrl(resourceRelativePath: string) {
 
 export { DIM3D_AMM_PREFIX, DIM3D_RESOURCE_INFO_URL }
 
-export type Dim3dModelFileAccess =
+export type Dim3dModelFileAccess = Dim3dModelFileMetadata & (
   | { id: string; accessMode: 'MANAGED' }
   | { id: string; accessMode: 'LEGACY'; url: string }
+)
+
+/** 编号允许有符号 64 位正整数，拒绝任何已经丢失精度的数值。 */
+function normalizeModelFileId(value: unknown): string | undefined {
+  if (typeof value !== 'string' && !(typeof value === 'number' && Number.isSafeInteger(value))) return undefined
+  const id = String(value).trim()
+  return /^[1-9]\d{0,18}$/.test(id) && BigInt(id) <= 9223372036854775807n ? id : undefined
+}
+
+/** 各访问接口可能逐步补齐元数据，统一省略缺失字段，保留完整的十进制修订号。 */
+function readModelFileMetadata(metadata: Dim3dModelFileMetadata): Dim3dModelFileMetadata {
+  const { uploadSource, contentFormat } = metadata
+  const revision = normalizeModelFileId(metadata.revision)
+  return {
+    ...(uploadSource === 'WEB' || uploadSource === 'UNITY_EDITOR' ? { uploadSource } : {}),
+    ...(contentFormat ? { contentFormat } : {}),
+    ...(revision ? { revision } : {}),
+  }
+}
+
+/** 预览和拖入从同一授权入口获取访问方式。目录关联损坏或访问方式冲突时拒绝加载。 */
+export async function getDim3dDirectoryModelFileAccess(
+  model: Pick<Dim3dModelPageVo, 'resourceId' | 'modelFileId'>,
+  readFile: (id: string) => Promise<Dim3dModelFileAccess> = getDim3dModelFileAccess,
+): Promise<Dim3dModelFileAccess> {
+  const id = normalizeModelFileId(model.resourceId ?? model.modelFileId)
+  if (!id) throw new Error('模型详情未返回有效文件编号')
+  const file = await readFile(id)
+  if (file.id !== id || (model.resourceId != null && file.accessMode !== 'MANAGED')) {
+    throw new Error('模型文件访问方式与目录关联不一致')
+  }
+  return file
+}
+
+/** 原生资源包由编辑器维护。网页表单只允许替换历史直连文件或现有交换格式模型。 */
+export function canReplaceModelFileFromWeb(file: Dim3dModelFileMetadata): boolean {
+  return file.uploadSource !== 'UNITY_EDITOR' && (file.contentFormat == null ||
+    file.contentFormat === 'model.gltf.v1' || file.contentFormat === 'model.glb.v1')
+}
 
 /** 旧管理服未注册文件访问查询时，只接受已授权且身份匹配的当前模型发布。 */
 async function readManagedModelOnOldServer(
@@ -58,19 +114,20 @@ async function readManagedModelOnOldServer(
   const response = await request<{
     code: number
     msg?: string
-    data?: { resourceId: string; contentFormat: string }
+    data?: Dim3dModelFileMetadata & { resourceId: string; currentRevision?: string }
   }>(`${DIM3D_API_PREFIX}/dim3d/resources/${id}/current`, options)
   const release = response.data
   if (response.code === 200 && release?.resourceId === id &&
-      (release.contentFormat === 'model.glb.v1' || release.contentFormat === 'model.gltf.v1')) {
-    return { id, accessMode: 'MANAGED' }
+      (release.contentFormat === 'model.glb.v1' || release.contentFormat === 'model.gltf.v1' ||
+        release.contentFormat === 'unity.assetbundle.v1')) {
+    return { id, accessMode: 'MANAGED', ...readModelFileMetadata({ ...release, revision: release.currentRevision }) }
   }
   throw new Error(response.msg || '模型文件访问方式无效')
 }
 
 /** 管理模式使用目录授权后的访问方式。只有历史模式才解析可直接访问的相对路径。 */
 export async function getDim3dModelFileAccess(id: string, signal?: AbortSignal): Promise<Dim3dModelFileAccess> {
-  if (!/^[1-9]\d{0,18}$/.test(id) || BigInt(id) > 9223372036854775807n) {
+  if (normalizeModelFileId(id) !== id) {
     throw new Error('模型文件编号无效')
   }
   if (DIM3D_ADMIN_API) {
@@ -78,7 +135,7 @@ export async function getDim3dModelFileAccess(id: string, signal?: AbortSignal):
       method: 'GET', headers: getDim3dHeaders(), passAuth: true, signal,
       suppressNotFoundNotification: true,
     }
-    const response = await request<{ code: number; msg?: string; data?: {
+    const response = await request<{ code: number; msg?: string; data?: Dim3dModelFileMetadata & {
       id: string; accessMode: string; resourceRelativePath?: string
     } }>(`${DIM3D_PLATFORM_API_PREFIX}/dim3d/model/file-access/${id}`, {
       ...options, suppressMethodNotAllowedNotification: true,
@@ -93,9 +150,10 @@ export async function getDim3dModelFileAccess(id: string, signal?: AbortSignal):
     if (response.code === 405) return readManagedModelOnOldServer(id, { ...options, skipPlatformPath: true })
     const file = response.data
     if (response.code !== 200 || file?.id !== id) throw new Error(response.msg || '模型文件访问方式无效')
-    if (file.accessMode === 'MANAGED') return { id, accessMode: 'MANAGED' }
+    const metadata = readModelFileMetadata(file)
+    if (file.accessMode === 'MANAGED') return { id, accessMode: 'MANAGED', ...metadata }
     if (file.accessMode === 'LEGACY' && file.resourceRelativePath?.trim()) {
-      return { id, accessMode: 'LEGACY', url: buildDim3dResourceUrl(file.resourceRelativePath) }
+      return { id, accessMode: 'LEGACY', url: buildDim3dResourceUrl(file.resourceRelativePath), ...metadata }
     }
     throw new Error('模型文件访问方式无效')
   }
@@ -107,5 +165,5 @@ export async function getDim3dModelFileAccess(id: string, signal?: AbortSignal):
     || !data.resourceRelativePath?.trim()) {
     throw new Error(response.msg || '模型资源未返回有效预览地址')
   }
-  return { id, accessMode: 'LEGACY', url: buildDim3dResourceUrl(data.resourceRelativePath) }
+  return { id, accessMode: 'LEGACY', url: buildDim3dResourceUrl(data.resourceRelativePath), ...readModelFileMetadata(data) }
 }

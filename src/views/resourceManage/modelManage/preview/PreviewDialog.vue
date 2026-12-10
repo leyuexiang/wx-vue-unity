@@ -41,9 +41,9 @@
       </div>
       <div class="model-preview-dialog__metadata">
         <template v-for="(item, index) in metadata" :key="item.label">
-          <div class="model-preview-dialog__meta-item" :class="{ 'is-flexible': index >= 2 }">
+          <div class="model-preview-dialog__meta-item" :class="item.layout">
             <span class="model-preview-dialog__meta-label">{{ item.label }}</span>
-            <span class="model-preview-dialog__meta-value">{{ item.value }}</span>
+            <span class="model-preview-dialog__meta-value" :title="item.value">{{ item.value }}</span>
           </div>
           <i v-if="index < metadata.length - 1" class="model-preview-dialog__meta-divider" aria-hidden="true" />
         </template>
@@ -60,12 +60,17 @@
 <script setup lang="ts">
 import { Close, Refresh } from '@element-plus/icons-vue'
 import Loading from '@/components/Loading/index.vue'
+import {
+  getDim3dModelUploadSourceLabel,
+  type Dim3dModelFileAccess,
+  type Dim3dModelUploadSource,
+} from '@/servers/manual/dim3d/api/resource'
 import RenderScene from './RenderScene'
 
 interface Props {
-  path: string
-  /** 受管模型按稳定资源编号加载，旧模型继续使用资源详情返回的文件地址。 */
-  resourceId?: string
+  /** 只有获得服务端授权的访问描述后才加载模型。 */
+  fileAccess?: Dim3dModelFileAccess
+  uploadSource?: Dim3dModelUploadSource | null
   visible: boolean
   /** 资源详情解析失败由管理页传入，避免弹窗一直显示等待状态。 */
   sourceError?: string
@@ -116,8 +121,9 @@ const metadata = computed(() => [
     value: props.record?.resourceBelongName ||
       (props.record?.resourceBelong === 'MINE' ? '我的资源' : props.record?.resourceBelong === 'SYSTEM' ? '系统资源' : '--'),
   },
-  { label: '模型描述', value: props.record?.modelDesc || props.record?.description || '--' },
-  { label: '更新时间', value: formatPreviewDateTime(props.record?.updateTime) },
+  { label: '上传来源', value: getDim3dModelUploadSourceLabel(props.uploadSource), layout: 'is-source' },
+  { label: '模型描述', value: props.record?.modelDesc || props.record?.description || '--', layout: 'is-flexible' },
+  { label: '更新时间', value: formatPreviewDateTime(props.record?.updateTime), layout: 'is-date' },
 ])
 const close = () => emit('update:visible', false)
 const handleEdit = () => { close(); emit('edit') }
@@ -135,7 +141,7 @@ let generation = 0
 let modelRequest = 0
 let themeObserver: MutationObserver | null = null
 
-/** 每次路径变化递增序号，关闭或切换后的旧错误和旧加载结果均不能写回弹窗。 */
+/** 每次获得新的访问描述时递增序号，关闭或切换后的加载结果不能写回弹窗。 */
 const loadModel = async () => {
   const scene = renderer
   if (!scene || !props.visible) return
@@ -144,11 +150,11 @@ const loadModel = async () => {
   renderError.value = ''
   loading.value = true
   try {
-    if (!props.path && !props.resourceId) {
+    if (!props.fileAccess) {
       await scene.clearModel()
       return
     }
-    const loaded = await scene.loadModel(props.path, props.resourceId)
+    const loaded = await scene.loadModel(props.fileAccess)
     if (renderer === scene && request === modelRequest && props.visible && loaded) {
       modelReady.value = true
       loading.value = false
@@ -161,10 +167,9 @@ const loadModel = async () => {
   }
 }
 
-/** 弹窗打开动画结束后创建播放器，此时画布宽高有效，二次打开也会使用新的容器节点。 */
-const handleDialogOpened = async () => {
-  if (!props.visible || !modelBoxRef.value || renderer) return
-  opened = true
+/** 容器尺寸和文件授权就绪后才创建播放器，无法预览时无需下载播放器构建。 */
+const startModelPreview = async () => {
+  if (!opened || !props.visible || !props.fileAccess || !modelBoxRef.value || renderer) return
   const currentGeneration = ++generation
   const scene = new RenderScene(modelBoxRef.value, (percentage) => {
     if (renderer === scene && props.visible) buildProgress.value = percentage
@@ -186,6 +191,13 @@ const handleDialogOpened = async () => {
       loading.value = false
     }
   }
+}
+
+/** 弹窗打开动画结束后画布宽高有效，并使用本次打开的容器节点。 */
+const handleDialogOpened = async () => {
+  if (!props.visible) return
+  opened = true
+  await startModelPreview()
 }
 
 /** 清理立即使回调失效；播放器退出由渲染适配器串行处理，快速重开也不会叠加实例。 */
@@ -218,8 +230,11 @@ const retryPreview = async () => {
   await handleDialogOpened()
 }
 
-// 初始化期间只保存最新路径，待播放器准备好后加载一次，避免详情请求先返回时重复下载。
-watch(() => [props.path, props.resourceId], () => { if (opened && initialized) void loadModel() })
+// 授权和弹窗动画可能以不同顺序完成，初始化期间的描述交给播放器准备完成后加载。
+watch(() => props.fileAccess, () => {
+  if (initialized) void loadModel()
+  else if (opened) void startModelPreview()
+})
 watch(() => props.visible, (visible) => { if (!visible) clearScene() })
 onBeforeUnmount(clearScene)
 </script>
@@ -406,7 +421,7 @@ onBeforeUnmount(clearScene)
 .model-preview-dialog__hint button:disabled { cursor: default; opacity: .5; }
 .model-preview-dialog__metadata {
   display: flex;
-  gap: 12px;
+  gap: 8px;
   align-items: stretch;
   width: 100%;
   min-width: 0;
@@ -416,7 +431,7 @@ onBeforeUnmount(clearScene)
 .model-preview-dialog__meta-item {
   box-sizing: border-box;
   display: flex;
-  flex: 0 0 100px;
+  flex: 0 0 72px;
   flex-direction: column;
   gap: 2px;
   align-items: flex-start;
@@ -425,9 +440,15 @@ onBeforeUnmount(clearScene)
   text-align: left;
 }
 
-/* Figma 的第三、第四列由剩余空间平分，避免固定列宽造成分隔线漂移。 */
+/* 分类、归属和来源使用短列，日期留足完整时间的宽度，描述利用剩余空间。 */
+.model-preview-dialog__meta-item.is-source {
+  flex-basis: 104px;
+}
 .model-preview-dialog__meta-item.is-flexible {
   flex: 1 1 0;
+}
+.model-preview-dialog__meta-item.is-date {
+  flex: 0 0 auto;
 }
 
 /* 分隔符作为独立布局节点，占用真实宽度并垂直居中，位置与 Figma 一致。 */
@@ -445,6 +466,8 @@ onBeforeUnmount(clearScene)
   color: var(--manage-color-text-tertiary, #999999);
 }
 .model-preview-dialog__meta-value {
+  /* 多一列来源后，较长的描述在自身列内省略，完整内容仍可悬停查看。 */
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   font-family: 'Source Han Sans SC', 'Noto Sans SC', sans-serif;
@@ -501,6 +524,10 @@ onBeforeUnmount(clearScene)
     flex: none;
     width: auto;
     padding: 8px;
+  }
+  /* 日期独占末行，窄屏也能完整显示时分秒。 */
+  .model-preview-dialog__meta-item.is-date {
+    grid-column: 1 / -1;
   }
   .model-preview-dialog__meta-divider {
     display: none;

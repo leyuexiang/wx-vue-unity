@@ -178,7 +178,7 @@
               accept=".zip"
               :action="MODEL_UPLOAD_URL"
               :http-request="handleModelFileUpload"
-              :disabled="modelFileUploading || submitting"
+              :disabled="editFileInitializing || modelFileReplacementBlocked || modelFileUploading || submitting"
               :before-upload="beforeFileUpload"
               :show-file-list="false"
             >
@@ -189,8 +189,11 @@
                 <span class="model-file-upload__title">
                   {{ modelFileUploadTitle }}
                 </span>
+                <span v-if="modelFileReplacementBlocked" class="model-file-upload__tip">
+                  请在原上传入口替换该模型文件
+                </span>
                 <span
-                  v-if="modelFileUploaded && !modelFileUploading"
+                  v-else-if="modelFileUploaded && !modelFileUploading"
                   class="model-file-upload__success"
                 >
                   上传成功，可点击重新选择
@@ -214,7 +217,7 @@
           class="model-dialog__save"
           type="primary"
           :loading="submitting"
-          :disabled="modelFileUploading || coverUploading || submitting"
+          :disabled="editFileInitializing || modelFileUploading || coverUploading || submitting"
           @click="handleConfirm(ruleFormRef)"
         >
           保存
@@ -250,7 +253,11 @@ import {
 } from '@/servers/manual/dim3d/api/model'
 import { getDim3dOssFileById, uploadDim3dOssFile } from '@/servers/manual/dim3d/api/oss'
 import { MODEL_UPLOAD_URL, MODEL_IMPORT_MAX_BYTES, uploadModel, saveUploadedModel, type ReadyModelUpload } from '@/servers/manual/dim3d/api/modelImport'
-import { getDim3dModelFileAccess } from '@/servers/manual/dim3d/api/resource'
+import {
+  canReplaceModelFileFromWeb,
+  getDim3dModelFileAccess,
+  type Dim3dModelFileMetadata,
+} from '@/servers/manual/dim3d/api/resource'
 import { modelPriceInCents } from '@/utils/modelImport/price'
 import { getStandaloneSessionVersion } from '@/auth/standalone'
 import type { TransferListItem } from './index.vue'
@@ -302,6 +309,13 @@ const ruleFormRef = ref<FormInstance>()
 const coverUploadRef = ref<UploadInstance>()
 const modelFileUploadRef = ref<UploadInstance>()
 const modelFileUploading = ref(false)
+const editFileInitializing = ref(false)
+const originalFileMetadata = shallowRef<Dim3dModelFileMetadata>()
+/** 原生包保留原文件身份，网页仍可保存目录名称、分类和封面。 */
+const modelFileReplacementBlocked = computed(() => {
+  const metadata = originalFileMetadata.value ?? props.editRecord
+  return Boolean(props.editRecord && metadata && !canReplaceModelFileFromWeb(metadata))
+})
 // 上传结果只属于当前弹窗，内部阶段和轮询交给接口适配处理。
 const importMessage = ref('')
 const uploadedModel = shallowRef<ReadyModelUpload>()
@@ -375,6 +389,7 @@ const currentCover = computed<CoverFile | undefined>(() => {
  */
 const modelFileUploaded = computed(() => Boolean((ruleForm.modelFileId || uploadedModel.value) && ruleForm.fileList.length))
 const modelFileUploadTitle = computed(() => {
+  if (editFileInitializing.value) return '正在读取原模型文件'
   if (modelFileUploading.value) return importMessage.value || '模型导入处理中'
   const fileName = ruleForm.fileList[0]?.name?.trim()
   return (
@@ -450,13 +465,21 @@ watch(
   [() => props.editRecord, () => props.visible, () => props.categories.length],
   async ([record, visible]) => {
     // 关闭弹窗时不重置业务表单；下次打开同一条记录仍需重新回填。
-    if (!visible) { stopImportWait(); modelFileUploading.value = false; return }
+    const requestId = ++editInitRequestId
+    if (!visible) {
+      stopImportWait()
+      modelFileUploading.value = false
+      editFileInitializing.value = false
+      return
+    }
+    originalFileMetadata.value = undefined
     if (!record) {
+      editFileInitializing.value = false
       resetRuleForm()
       return
     }
 
-    const requestId = ++editInitRequestId
+    editFileInitializing.value = true
     const legacyRecord = record as ModelUploadRecord & {
       bannerAddress?: string
       artResName?: string
@@ -475,6 +498,10 @@ watch(
 
     const { resourceId: managedFileId, ...detailFields } = detail ?? { resourceId: undefined }
     const source = { ...legacyRecord, ...detailFields }
+    originalFileMetadata.value = {
+      uploadSource: detail?.uploadSource ?? record.uploadSource,
+      contentFormat: detail?.contentFormat ?? record.contentFormat,
+    }
     const coverImageId = String(source.coverImageId || source.bannerAddress || '').trim()
     // coverImageId 是编号而不是 MinIO 路径；必须经 OSS 查询解析为真实 URL 后才可回显。
     const coverUrl = await resolveExistingCoverUrl(coverImageId, source.imgPath)
@@ -513,6 +540,7 @@ watch(
           ]
         : [],
     })
+    editFileInitializing.value = false
   },
   { immediate: true },
 )
@@ -601,6 +629,7 @@ const checkFile = (file: UploadRawFile) => {
 }
 
 const beforeFileUpload: UploadProps['beforeUpload'] = async (file) => {
+  if (editFileInitializing.value || modelFileReplacementBlocked.value) return false
   const result = checkFile(file)
   if (!result.success) {
     ElMessage.error(`验证不通过：${result.msg}`)
@@ -622,7 +651,7 @@ const createUploadError = (error: unknown, options: UploadRequestOptions): Uploa
 
 /** 选中文件后自动等待转换，关闭或切换身份后禁止旧请求回填表单。 */
 const handleModelFileUpload = async (options: UploadRequestOptions) => {
-  if (modelFileUploading.value || submitting.value) return
+  if (editFileInitializing.value || modelFileReplacementBlocked.value || modelFileUploading.value || submitting.value) return
   const checked = checkFile(options.file as UploadRawFile)
   if (!checked.success) { options.onError?.(createUploadError(new Error(checked.msg), options)); return }
   if (props.editRecord && !ruleForm.modelFileId) {
@@ -643,6 +672,11 @@ const handleModelFileUpload = async (options: UploadRequestOptions) => {
     const original = props.editRecord && ruleForm.modelFileId
       ? await getDim3dModelFileAccess(ruleForm.modelFileId, signal) : undefined
     if (!active()) return
+    if (original && !canReplaceModelFileFromWeb(original)) {
+      // 旧目录可能没有来源或格式，开始上传前以重新授权后的文件元数据确认。
+      originalFileMetadata.value = original
+      throw new Error('请在原上传入口替换该模型文件')
+    }
     // 原受管资源使用修订替换，历史文件上传新资源后按同一目录编辑契约改绑。
     const uploaded = await uploadModel(options.file as File, scope, signal,
       text => { if (active()) importMessage.value = text }, original?.accessMode === 'MANAGED' ? original.id : undefined)
@@ -668,7 +702,7 @@ const getCategoryCode = (categoryId?: number) =>
   props.originCategories.find((category) => category.id === categoryId)?.typeCode?.trim() || ''
 
 const handleConfirm = async (formEl?: FormInstance) => {
-  if (!formEl || submitting.value || coverUploading.value || modelFileUploading.value) return
+  if (!formEl || editFileInitializing.value || submitting.value || coverUploading.value || modelFileUploading.value) return
   await formEl.validate(async (valid) => {
     // 两次点击可能同时进入异步校验，只有第一个通过校验的请求能提交。
     if (submitting.value || !props.visible) return

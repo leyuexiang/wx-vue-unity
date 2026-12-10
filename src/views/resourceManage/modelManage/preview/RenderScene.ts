@@ -2,6 +2,7 @@ import { createEmptyScene } from '@/scene-core'
 import { WebUnityTransport } from '@/unity-runtime/connection/WebUnityTransport'
 import { JsonRpcUnityCloudRuntime } from '@/unity-runtime/runtime/JsonRpcUnityCloudRuntime'
 import { unityRenderConfig } from '@/unity-runtime/renderMode'
+import type { Dim3dModelFileAccess } from '@/servers/manual/dim3d/api/resource'
 
 // 同页预览串行释放播放器，再允许新实例启动，避免快速关闭、重开导致两个网页播放器并存。
 let previousDisposal: Promise<void> = Promise.resolve()
@@ -44,15 +45,15 @@ export default class RenderScene {
     return this.starting
   }
 
-  async loadModel(path: string, resourceId?: string): Promise<boolean> {
+  async loadModel(file: Dim3dModelFileAccess): Promise<boolean> {
     const version = ++this.requestVersion
     await this.init()
     if (this.disposed || version !== this.requestVersion) return false
-    if (resourceId) {
-      // 当前发布资源由播放器已有提供器校验完整闭包，不能把私有桶路径拼接到旧对象存储。
-      await this.runtime.controlModelPreview({ action: 'load', resourceId, background: this.backgroundColor() })
+    if (file.accessMode === 'MANAGED') {
+      // 播放器按当前修订校验文件闭包，并由描述中的内容格式选择原生包或交换格式导入器。
+      await this.runtime.controlModelPreview({ action: 'load', resourceId: file.id, background: this.backgroundColor() })
     } else {
-      const url = new URL(path, document.baseURI)
+      const url = new URL(file.url, document.baseURI)
       if (!['http:', 'https:'].includes(url.protocol)) throw new Error('模型资源地址格式无效')
       await this.runtime.controlModelPreview({ action: 'load', url: url.href, background: this.backgroundColor() })
     }

@@ -27,7 +27,7 @@
                 @dragend="onDragEnd"
                 v-for="base in item.children"
                 :key="base.resourceId"
-                class="scene-edit-resource-card"
+                class="scene-edit-resource-card scene-edit-resource-card--model"
               >
                 <div class="scene-edit-resource-card__body">
                   <el-image :src="base.icon || errorImage" class="scene-edit-resource-card__image">
@@ -44,6 +44,10 @@
                   <div class="scene-edit-resource-card__name">
                     {{ base.name }}
                   </div>
+                  <!-- 来源由受管或历史文件授权接口提供，不参与拖拽资产身份。 -->
+                  <span class="scene-edit-resource-card__source" :title="`上传来源：${base.uploadSourceLabel}`">
+                    {{ base.uploadSourceLabel }}
+                  </span>
                 </div>
               </div>
             </div>

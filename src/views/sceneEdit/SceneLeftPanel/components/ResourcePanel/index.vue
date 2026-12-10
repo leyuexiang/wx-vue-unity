@@ -482,6 +482,20 @@ watch(
     text-align: center;
     white-space: nowrap;
   }
+  /* 目录模型沿用网格，仅为来源多留一行。来源过长时由悬停提示完整展示。 */
+  :deep(.scene-edit-resource-card--model) {
+    height: 104px !important;
+  }
+  :deep(.scene-edit-resource-card__source) {
+    width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 11px;
+    line-height: 14px;
+    color: rgb(255 255 255 / 60%);
+    text-align: center;
+    white-space: nowrap;
+  }
   :deep(.scene-edit-resource-card:hover) {
     background: rgb(90 178 165 / 14%);
     border-color: var(--scene-edit-header-primary-hover) !important;

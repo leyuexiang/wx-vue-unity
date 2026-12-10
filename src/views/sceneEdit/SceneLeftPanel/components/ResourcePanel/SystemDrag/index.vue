@@ -28,6 +28,7 @@
                 @dragend="onDragEnd"
                 :key="getDragItemKey(base)"
                 class="scene-edit-resource-card"
+                :class="{ 'scene-edit-resource-card--model': 'uploadSourceLabel' in base }"
               >
                 <img
                   draggable="false"
@@ -37,6 +38,10 @@
                   class="scene-edit-resource-card__image"
                 />
                 <span class="scene-edit-resource-card__name">{{ base.name }}</span>
+                <!-- 目录模型显示服务端来源，几何体等内置项沿用已有卡片样式。 -->
+                <span v-if="'uploadSourceLabel' in base" class="scene-edit-resource-card__source" :title="`上传来源：${base.uploadSourceLabel}`">
+                  {{ base.uploadSourceLabel }}
+                </span>
               </div>
             </div>
             <p v-if="item.key === 'camera' && firstPersonDisabledReason" class="first-person-disabled-hint">
@@ -66,12 +71,12 @@ import {
   getEditorSceneRuntimeCapabilities,
   getFirstPersonDragDisabledReason,
 } from '@/integrations/scene/editorSceneToolCapabilityAdapter'
-import { loadDim3dModelGroups, mergeModelResourceGroups } from '../modelResource'
+import { loadDim3dModelGroups, mergeModelResourceGroups, type ResolvedModelResource } from '../modelResource'
 
 const { $eventBus } = getCurrentInstance()?.proxy || {}
 
 /** 系统面板接受实际可创建的编辑器联合，地图不再伪装为模型或几何体。 */
-type SystemDragItem = GeometryModel | FileModel | EffectDragItem | LightDragItem | FirstPersonDragItem
+type SystemDragItem = GeometryModel | FileModel | ResolvedModelResource | EffectDragItem | LightDragItem | FirstPersonDragItem
 type SystemDragGroup = { name: string; key: string; children: SystemDragItem[] }
 
 const searchValue = ref('')

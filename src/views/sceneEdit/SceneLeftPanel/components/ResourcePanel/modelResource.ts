@@ -5,7 +5,12 @@ import {
   type Dim3dResourceBelong,
   type Dim3dModelPageVo,
 } from '@/servers/manual/dim3d/api/model'
-import { getDim3dModelFileAccess } from '@/servers/manual/dim3d/api/resource'
+import {
+  getDim3dDirectoryModelFileAccess,
+  getDim3dModelFileAccess,
+  getDim3dModelUploadSourceLabel,
+  type Dim3dModelFileAccess,
+} from '@/servers/manual/dim3d/api/resource'
 import {
   createDim3dModelCategoryLabelMap,
   getDim3dModelCategoryDictionary,
@@ -29,33 +34,15 @@ interface ResourceGroup<T> {
 export type ModelResourceGroup = ResourceGroup<ResolvedModelResource>
 
 /** 解析后的阶段三模型，保留后端编号用于稳定 Vue key 和调试追踪。 */
-type ResolvedModelResource = FileModel & {
+export type ResolvedModelResource = FileModel & {
   /** 兼容资源面板现有卡片 key，使用模型记录编号而不是随机值。 */
   id: string
   resourceId: string
-}
-
-/**
- * 模型文件的冻结资源身份。
- *
- * 历史文件用文件编号标记版本。受管编号交给播放器读取修订，场景持久化不携带临时签名。
- */
-interface ResolvedModelFileAsset {
-  id: string
-  url: string
-  version?: string
-  managed?: true
+  /** 来源只用于资源卡片展示，场景持久化继续使用稳定的文件资源编号。 */
+  uploadSourceLabel: string
 }
 
 const normalizeText = (value: unknown) => String(value ?? '').trim()
-
-/** 后端编号允许有符号 64 位正整数，拒绝已被 JSON 数值精度截断的关联。 */
-const resolveManagedModelAsset = (value: unknown): ResolvedModelFileAsset | null => {
-  if (typeof value !== 'string' && !(typeof value === 'number' && Number.isSafeInteger(value))) return null
-  const id = String(value)
-  if (!/^[1-9]\d{0,18}$/.test(id) || BigInt(id) > 9223372036854775807n) return null
-  return { id, url: `unity-resource://${id}`, managed: true }
-}
 
 /**
  * 系统资源和我的资源面板会分别调用分组加载函数；模块级 Promise 保证分类字典只请求一次。
@@ -79,35 +66,30 @@ const loadModelCategoryLabelMap = async () => {
 }
 
 /**
- * 旧版目录若明确返回受管关联，沿用该身份。正式目录按文件编号读取授权后的访问方式。
- * 分页缺少文件身份时才补查同一目录详情，相同文件在本次加载过程中共享一个请求。
+ * 分页缺少文件身份时才补查同一目录详情。相同文件在本次面板加载内共用授权请求，
+ * 下次加载重新查询，避免沿用上次替换前的修订和访问方式。
  */
-const resolveModelFileAsset = async (
+const resolveModelFile = async (
   model: Dim3dModelPageVo,
-  cache: Map<string, Promise<ResolvedModelFileAsset | null>>,
-): Promise<ResolvedModelFileAsset | null> => {
-  if (model.resourceId != null) return resolveManagedModelAsset(model.resourceId)
-  let modelFileId = normalizeText(model.modelFileId)
-  if (!modelFileId) {
+  cache: Map<string, Promise<Dim3dModelFileAccess>>,
+) => {
+  let directory = model
+  if (directory.resourceId == null && !normalizeText(directory.modelFileId)) {
     const modelId = normalizeText(model.id)
     if (!modelId) return null
     const detail = await getDim3dModelInfo(modelId, { suppressNotFoundNotification: true })
-    if (detail?.code !== 200) return null
-    // 分页尚未返回关联时，以同一条目录的详情为准；坏关联不能降级到旧文件。
-    if (detail.data?.resourceId != null) {
-      return normalizeText(detail.data.id) === modelId ? resolveManagedModelAsset(detail.data.resourceId) : null
+    if (detail?.code !== 200 || !detail.data || normalizeText(detail.data.id) !== modelId) return null
+    directory = detail.data
+  }
+  const file = await getDim3dDirectoryModelFileAccess(directory, (id) => {
+    let access = cache.get(id)
+    if (!access) {
+      access = getDim3dModelFileAccess(id)
+      cache.set(id, access)
     }
-    modelFileId = normalizeText(detail.data?.modelFileId)
-  }
-  if (!modelFileId) return null
-
-  let asset = cache.get(modelFileId)
-  if (!asset) {
-    asset = getDim3dModelFileAccess(modelFileId).then(file => file.accessMode === 'MANAGED'
-      ? resolveManagedModelAsset(file.id) : { id: file.id, url: file.url, version: file.id })
-    cache.set(modelFileId, asset)
-  }
-  return asset
+    return access
+  })
+  return { file, uploadSource: file.uploadSource ?? directory.uploadSource ?? model.uploadSource }
 }
 
 /** 按 ossId 查询模型封面，失败时返回空串并由卡片使用默认图。 */
@@ -122,16 +104,19 @@ const resolveCoverUrl = async (coverImageId: unknown) => {
 const toModelItem = async (
   model: Dim3dModelPageVo,
   coverCache: Map<string, Promise<string>>,
-  fileCache: Map<string, Promise<ResolvedModelFileAsset | null>>,
+  fileCache: Map<string, Promise<Dim3dModelFileAccess>>,
 ): Promise<ResolvedModelResource | null> => {
   const resourceId = normalizeText(model.id)
-  const modelFileAsset = await resolveModelFileAsset(model, fileCache)
+  const modelFile = await resolveModelFile(model, fileCache)
   // 编号或地址任一缺失都不渲染卡片，防止拖入后生成无法冻结资源身份的场景或植被规则。
-  if (!resourceId || !modelFileAsset) return null
+  if (!resourceId || !modelFile) return null
 
-  const filePath = modelFileAsset.url
-  const extension = modelFileAsset.managed ? '' : getFileExtension(filePath).toLowerCase() as MODEL_ENUM
-  const fileType = modelFileAsset.managed ? MODEL_ENUM.UNITY_MODEL
+  const { file, uploadSource } = modelFile
+  const managed = file.accessMode === 'MANAGED'
+  const filePath = managed ? `unity-resource://${file.id}` : file.url
+  const extension = managed ? '' : getFileExtension(filePath).toLowerCase() as MODEL_ENUM
+  // 受管模型统一走播放器的资源描述协议，具体导入器由已校验的内容格式选择。
+  const fileType = managed ? MODEL_ENUM.UNITY_MODEL
     : extension && extension !== MODEL_ENUM.UNITY_MODEL && Object.values(MODEL_ENUM).includes(extension) ? extension : MODEL_ENUM.GLB
   const coverId = normalizeText(model.coverImageId)
   let coverPromise = coverCache.get(coverId)
@@ -148,8 +133,9 @@ const toModelItem = async (
     filePath,
     fileType,
     resourceId,
-    // 目录编号用于卡片和分类，依赖使用受管关联编号或旧模型文件编号。
-    resourceAsset: { id: modelFileAsset.id, url: filePath, ...(modelFileAsset.version ? { version: modelFileAsset.version } : {}) },
+    uploadSourceLabel: getDim3dModelUploadSourceLabel(uploadSource),
+    // 草稿持久化受管资源编号，由播放器读取当前修订。发布时后端独立冻结修订。
+    resourceAsset: { id: file.id, url: filePath, ...(managed ? {} : { version: file.id }) },
   }
 }
 
@@ -158,7 +144,7 @@ const resolveRowsWithConcurrency = async (rows: Dim3dModelPageVo[], limit = 8) =
   const result: Array<ResolvedModelResource | null> = Array(rows.length).fill(null)
   let cursor = 0
   const coverCache = new Map<string, Promise<string>>()
-  const fileCache = new Map<string, Promise<ResolvedModelFileAsset | null>>()
+  const fileCache = new Map<string, Promise<Dim3dModelFileAccess>>()
   const worker = async () => {
     while (cursor < rows.length) {
       const index = cursor++
@@ -239,8 +225,8 @@ export async function loadDim3dModelGroups(
 export function mergeModelResourceGroups<T>(
   base: ResourceGroup<T>[],
   dynamic: ModelResourceGroup[],
-): ResourceGroup<T | FileModel>[] {
-  const merged: ResourceGroup<T | FileModel>[] = base.map((group) => ({
+): ResourceGroup<T | ResolvedModelResource>[] {
+  const merged: ResourceGroup<T | ResolvedModelResource>[] = base.map((group) => ({
     ...group,
     children: [...group.children],
   }))

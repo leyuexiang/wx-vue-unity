@@ -1,6 +1,7 @@
 import request from '@/request.ts'
 import { getDim3dHeaders } from './auth'
 import { DIM3D_ADMIN_API, DIM3D_PLATFORM_API_PREFIX } from './constants'
+import type { Dim3dModelFileMetadata } from './resource'
 
 /** 模型目录使用平台网关地址，请求层按当前登录端补全平台段。 */
 const MODEL_URL = `${DIM3D_PLATFORM_API_PREFIX}/dim3d/model`
@@ -26,7 +27,7 @@ export interface Dim3dModelPageParams {
   isAsc?: string
 }
 
-export interface Dim3dModelPageVo {
+export interface Dim3dModelPageVo extends Dim3dModelFileMetadata {
   id?: string
   modelName?: string
   modelDesc?: string

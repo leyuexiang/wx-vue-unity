@@ -208,8 +208,8 @@
     <PreviewDialog
       v-model:visible="previewDialogVisible"
       class="manage-dialog"
-      :path="previewPath"
-      :resource-id="previewManagedResourceId"
+      :file-access="previewFileAccess"
+      :upload-source="previewUploadSource"
       :source-error="previewError"
       :record="previewRecord"
       :can-edit="previewRecord ? getCardCapabilities(previewRecord).canEdit : false"
@@ -241,7 +241,10 @@ import {
 } from '@/servers/manual/dim3d/api/model'
 import { getDim3dOssFileById } from '@/servers/manual/dim3d/api/oss'
 import {
+  getDim3dDirectoryModelFileAccess,
   getDim3dModelFileAccess,
+  type Dim3dModelFileAccess,
+  type Dim3dModelUploadSource,
 } from '@/servers/manual/dim3d/api/resource'
 import {
   createDim3dModelCategoryLabelMap,
@@ -447,12 +450,16 @@ const addDialogVisible = ref(false)
 
 const editRecord = ref<TransferListItem>()
 const previewDialogVisible = ref(false)
-const previewPath = ref('')
-const previewManagedResourceId = ref<string>()
-// 来源解析错误交给弹窗展示，并允许在原入口重新查询资源。
+const previewFileAccess = ref<Dim3dModelFileAccess>()
+const previewUploadSource = ref<Dim3dModelUploadSource | null>()
+// 文件访问错误交给弹窗展示，并允许在原入口重新查询资源。
 const previewError = ref('')
 const previewRecord = ref<TransferListItem>()
-const previewRequestId = ref(0)
+let previewRequest: AbortController | undefined
+
+// 关闭或离开页面时停止详情及授权查询，避免慢响应覆盖下次打开的预览。
+watch(previewDialogVisible, (visible) => { if (!visible) previewRequest?.abort() })
+onBeforeUnmount(() => previewRequest?.abort())
 
 const categories = computed(() => {
   return originCategories.value
@@ -775,13 +782,14 @@ const getResourceStringId = (record: TransferListItem) => {
  * 读取目录详情及服务端的文件访问方式。受管编号交给播放器加载，历史文件使用授权返回的原路径。
  */
 const openModelPreview = async (record: TransferListItem) => {
-  const requestId = ++previewRequestId.value
+  previewRequest?.abort()
+  const request = new AbortController()
+  previewRequest = request
   previewRecord.value = record
   previewDialogVisible.value = true
   previewError.value = ''
-  previewManagedResourceId.value = undefined
-  // 等文件访问方式确认后再加载，避免重复下载或加载竞争。
-  previewPath.value = ''
+  previewUploadSource.value = record.uploadSource
+  previewFileAccess.value = undefined
 
   const resourceId = getResourceStringId(record)
   if (!resourceId) {
@@ -789,8 +797,8 @@ const openModelPreview = async (record: TransferListItem) => {
     return
   }
 
-  const [error, response] = await to(getDim3dModelInfo(resourceId))
-  if (requestId !== previewRequestId.value || !previewDialogVisible.value) return
+  const [error, response] = await to(getDim3dModelInfo(resourceId, { signal: request.signal }))
+  if (request.signal.aborted || !previewDialogVisible.value) return
   if (error || response?.code !== 200) {
     previewError.value = response?.msg || '模型详情获取失败，请重新加载'
     return
@@ -801,24 +809,21 @@ const openModelPreview = async (record: TransferListItem) => {
     previewError.value = '模型详情与当前记录不一致，请重新加载'
     return
   }
-  const modelFileId = String(detail?.resourceId ?? detail?.modelFileId ?? '').trim()
-  if (!modelFileId) {
-    previewError.value = '模型详情未返回可预览资源'
-    return
-  }
+  previewUploadSource.value = detail.uploadSource ?? record.uploadSource
 
-  // 访问方式只取服务端的授权结果。引擎按稳定编号读取受管修订及文件。
-  const [currentError, file] = await to(getDim3dModelFileAccess(modelFileId))
-  if (requestId !== previewRequestId.value || !previewDialogVisible.value) return
+  // 等访问授权确认后再启动模型加载。受管修订及文件由播放器按稳定编号读取。
+  const [currentError, file] = await to(getDim3dDirectoryModelFileAccess(detail,
+    (id) => getDim3dModelFileAccess(id, request.signal)))
+  if (request.signal.aborted || !previewDialogVisible.value) return
   if (currentError || !file) {
     previewError.value = currentError?.message || '模型文件访问方式读取失败，请重新加载'
     return
   }
-  if (file.accessMode === 'MANAGED') previewManagedResourceId.value = file.id
-  else previewPath.value = file.url
+  previewUploadSource.value = file.uploadSource ?? previewUploadSource.value
+  previewFileAccess.value = file
 }
 
-/** 来源失败时沿用同一资源查询入口，递增请求编号会自动忽略上次迟到响应。 */
+/** 文件访问失败时重查当前记录的文件授权和修订。 */
 const retryModelPreview = () => {
   if (previewRecord.value) void openModelPreview(previewRecord.value)
 }

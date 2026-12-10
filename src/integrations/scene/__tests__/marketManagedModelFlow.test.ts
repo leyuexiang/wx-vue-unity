@@ -9,7 +9,8 @@ import { resolveSceneAssetUrls } from '../sceneAssetUrlResolver'
 
 const api = vi.hoisted(() => ({ page: vi.fn(), detail: vi.fn(), file: vi.fn() }))
 vi.mock('@/servers/manual/dim3d/api/model', () => ({ pageDim3dModel: api.page, getDim3dModelInfo: api.detail }))
-vi.mock('@/servers/manual/dim3d/api/resource', () => ({
+vi.mock('@/servers/manual/dim3d/api/resource', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/servers/manual/dim3d/api/resource')>(),
   getDim3dModelFileAccess: api.file,
 }))
 vi.mock('@/servers/manual/dim3d/api/dictionary', () => ({
@@ -30,12 +31,16 @@ describe('受控发布模型从资源市场进入场景', () => {
 
   it('使用目录关联加载草地，四包保存并重开后恢复位置、缩放及稳定资源身份', async () => {
     api.page.mockResolvedValue({ rows: [{ id: '11', resourceId, modelName: '草地', category: '植被', modelFileId: legacyFileId, modelFileUrl: signedUrl }] })
+    api.file.mockResolvedValue({ id: resourceId, accessMode: 'MANAGED', uploadSource: 'UNITY_EDITOR', contentFormat: 'unity.assetbundle.v1', revision: '2' })
     const groups = await loadDim3dModelGroups('SYSTEM')
     expect(api.page).toHaveBeenCalledWith(expect.objectContaining({ resourceBelong: 'SYSTEM', status: 'ONLINE' }))
     expect(api.detail).not.toHaveBeenCalled()
-    expect(api.file).not.toHaveBeenCalled()
+    expect(api.file).toHaveBeenCalledExactlyOnceWith(resourceId)
+    expect(groups[0]!.children[0]!.uploadSourceLabel).toBe('Unity 编辑器')
     const object = mapEditorCreationToSceneObject(groups[0]!.children[0]!, { point: { clientX: 20, clientY: 10 } })!
     expect(object.asset).toMatchObject({ id: resourceId, kind: 'unity-model', url: `unity-resource://${resourceId}` })
+    // 文件访问中的修订只描述当下状态，草稿保存仍按稳定编号加载当前修订。
+    expect(object.asset?.version).toBeUndefined()
     object.transform = { kind: 'local', position: [2, 3, 4], rotation: [0, 0.5, 0], scale: [1, 2, 3] }
     const scene = createSceneDefinition({ id: '2089645792212000769', name: '草地联调', type: 'local3d',
       coordinateSystem: { kind: 'local', unit: 'meter', upAxis: 'Y', gridEnabled: true }, objects: [object] })
@@ -49,7 +54,7 @@ describe('受控发布模型从资源市场进入场景', () => {
     expect(validateEditorSceneAssets(reopened).valid).toBe(true)
     expect(reopened.objects[0]!.transform).toEqual(object.transform)
     expect(projectSceneForUnity(reopened).resources).toEqual([{ resourceKey: resourceId, assetId: resourceId, kind: 'unity-model' }])
-    expect(api.file).not.toHaveBeenCalled()
+    expect(api.file).toHaveBeenCalledTimes(1)
   })
 
   it('兼容仅详情返回关联以及旧文件目录，拒绝失真的大整数关联', async () => {
@@ -58,12 +63,16 @@ describe('受控发布模型从资源市场进入场景', () => {
       { id: '13', modelName: '历史模型', modelFileId: legacyFileId, category: '模型' },
       { id: '14', modelName: '无效关联', resourceId: Number(resourceId), modelFileId: legacyFileId, category: '模型' },
     ] })
-    api.detail.mockResolvedValue({ code: 200, data: { id: '12', resourceId } })
+    api.detail.mockResolvedValue({ code: 200, data: { id: '12', resourceId, uploadSource: 'WEB' } })
+    api.file.mockImplementation(async (id: string) => id === resourceId ? { id, accessMode: 'MANAGED' }
+      : { id, accessMode: 'LEGACY', url: 'https://legacy.invalid/car.glb' })
     const groups = await loadDim3dModelGroups('MINE')
     expect(groups[0]!.children.map(({ name, filePath }) => [name, filePath])).toEqual([
       ['详情关联', `unity-resource://${resourceId}`], ['历史模型', 'https://legacy.invalid/car.glb'],
     ])
-    expect(api.file).toHaveBeenCalledTimes(1)
+    expect(groups[0]!.children.map(item => item.uploadSourceLabel)).toEqual(['网页上传', '来源未知'])
+    expect(api.file).toHaveBeenCalledTimes(2)
+    expect(api.file).toHaveBeenCalledWith(resourceId)
     expect(api.file).toHaveBeenCalledWith(legacyFileId)
   })
 
@@ -83,8 +92,24 @@ describe('受控发布模型从资源市场进入场景', () => {
   })
 
   it('访问授权失败时不使用目录里过时的签名地址', async () => {
-    api.page.mockResolvedValue({ rows: [{ id: '11', modelFileId: resourceId, modelFileUrl: signedUrl }] })
+    api.page.mockResolvedValue({ rows: [{ id: '11', resourceId, modelFileId: legacyFileId, modelFileUrl: signedUrl }] })
     api.file.mockRejectedValue(new Error('权限不足'))
     await expect(loadDim3dModelGroups('MINE')).resolves.toEqual([])
+    expect(api.file).toHaveBeenCalledExactlyOnceWith(resourceId)
+  })
+
+  /** 同一目录重新打开时复查授权和修订，网页转换模型继续按受管编号拖入草稿。 */
+  it.each(['model.gltf.v1', 'model.glb.v1'])('替换后复查已发布的受管 %s 模型', async (contentFormat) => {
+    api.page.mockResolvedValue({ rows: [{ id: '11', modelFileId: resourceId, uploadSource: 'WEB' }] })
+    const file = { id: resourceId, accessMode: 'MANAGED', contentFormat }
+    api.file.mockResolvedValueOnce({ ...file, revision: '1' }).mockResolvedValueOnce({ ...file, revision: '2' })
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const groups = await loadDim3dModelGroups('MINE')
+      const card = groups[0]!.children[0]!
+      expect(card.uploadSourceLabel).toBe('网页上传')
+      expect(card.resourceAsset).toEqual({ id: resourceId, url: `unity-resource://${resourceId}` })
+    }
+    expect(api.file).toHaveBeenCalledTimes(2)
   })
 })
