@@ -10,6 +10,7 @@
         clearable
       />
     </div>
+    <ModelSourceLegend v-if="modelGroups.length" />
     <el-scrollbar class="scene-edit-resource-scroll">
       <div class="scene-edit-resource-groups">
         <el-collapse v-model="activeNames" expand-icon-position="left">
@@ -23,32 +24,30 @@
               <!-- 两条目录可以共用同一模型文件，卡片按目录编号独立渲染。 -->
               <div
                 draggable="true"
-                @dragstart="() => onDragStart(base)"
+                @dragstart="onDragStart($event, base)"
                 @dragend="onDragEnd"
                 v-for="base in item.children"
                 :key="base.resourceId"
                 class="scene-edit-resource-card scene-edit-resource-card--model"
+                :title="`${base.name} · ${base.uploadSourceLabel}`"
               >
-                <div class="scene-edit-resource-card__body">
-                  <el-image :src="base.icon || errorImage" class="scene-edit-resource-card__image">
+                <!-- 角标挂在缩略图外层，封面加载、回退及拖拽仍使用原有卡片。 -->
+                <span class="scene-edit-resource-card__thumbnail" :data-model-source="base.uploadSource">
+                  <el-image :src="base.icon || errorImage" draggable="false" alt="" class="scene-edit-resource-card__image">
                     <template #error>
                       <img
                         draggable="false"
                         @dragstart.prevent
                         @drag.prevent
                         :src="errorImage"
+                        alt=""
                         class="scene-edit-resource-card__fallback"
                       />
                     </template>
                   </el-image>
-                  <div class="scene-edit-resource-card__name">
-                    {{ base.name }}
-                  </div>
-                  <!-- 来源由受管或历史文件授权接口提供，不参与拖拽资产身份。 -->
-                  <span class="scene-edit-resource-card__source" :title="`上传来源：${base.uploadSourceLabel}`">
-                    {{ base.uploadSourceLabel }}
-                  </span>
-                </div>
+                </span>
+                <span class="scene-edit-resource-card__name">{{ base.name }}</span>
+                <span class="sr-only">上传来源：{{ base.uploadSourceLabel }}</span>
               </div>
             </div>
           </el-collapse-item>
@@ -60,6 +59,8 @@
 
 <script setup lang="ts">
 import { Search } from '@element-plus/icons-vue'
+import ModelSourceLegend from '../ModelSourceLegend.vue'
+import { setModelCardDragImage } from '../modelCardDragImage'
 import errorImage from '@/assets/images/error.png'
 import { filterDataList } from '@/utils/utils'
 import { loadDim3dModelGroups, type ModelResourceGroup } from '../modelResource'
@@ -102,8 +103,9 @@ const handleSearch = throttle(() => {
   syncCollapseList()
 }, 500)
 
-// 拖拽开始
-const onDragStart = (item: FileModel) => {
+/** 封面禁止单独起拖，由卡片统一生成拖拽预览并提交该模型。 */
+const onDragStart = (event: DragEvent, item: FileModel) => {
+  setModelCardDragImage(event)
   $eventBus?.emit(MITT_ON_KEY_ENUM.MODEL_DRAG_START, item)
 }
 

@@ -482,19 +482,58 @@ watch(
     text-align: center;
     white-space: nowrap;
   }
-  /* 目录模型沿用网格，仅为来源多留一行。来源过长时由悬停提示完整展示。 */
+  /* 将当前模型卡的绘制和绝对定位限制在卡片盒内，原生拖拽截图只包含这张卡。 */
   :deep(.scene-edit-resource-card--model) {
-    height: 104px !important;
+    contain: paint;
   }
-  :deep(.scene-edit-resource-card__source) {
-    width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
+  /* 标记固定在 44 像素缩略图右下角，独立于图片透明度与回退状态。 */
+  :deep(.scene-edit-resource-card__thumbnail) {
+    position: relative;
+    display: block;
+    flex: none;
+    width: 44px;
+    height: 44px;
+  }
+  :deep(.scene-edit-resource-source-legend) {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    padding: 8px 12px 0;
     font-size: 11px;
-    line-height: 14px;
-    color: rgb(255 255 255 / 60%);
-    text-align: center;
-    white-space: nowrap;
+    line-height: 16px;
+    color: var(--scene-edit-text-2);
+  }
+  :deep(.scene-edit-resource-source-legend > span) {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  :deep(.scene-edit-resource-card__thumbnail[data-model-source]::after),
+  :deep(.scene-edit-resource-source-legend > span::after) {
+    box-sizing: border-box;
+    width: 8px;
+    height: 8px;
+    content: '';
+  }
+  :deep(.scene-edit-resource-source-legend > span::after) {
+    order: -1;
+    margin-inline: 2px;
+  }
+  :deep(.scene-edit-resource-card__thumbnail[data-model-source]::after) {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    pointer-events: none;
+  }
+  /* 同时区分形状与颜色，图例和卡片共用同一条来源映射。 */
+  :deep([data-model-source='WEB']::after) {
+    background: #7bd9c4;
+    border-radius: 50%;
+  }
+  :deep([data-model-source='UNITY_EDITOR']::after) {
+    border: 1.5px solid #acc5e4;
+    transform: rotate(45deg);
   }
   :deep(.scene-edit-resource-card:hover) {
     background: rgb(90 178 165 / 14%);
@@ -518,7 +557,8 @@ watch(
     height: 100%;
     padding: 8px 4px;
   }
-  :deep(.scene-edit-resource-card__body .el-image__inner) {
+  :deep(.scene-edit-resource-card__body .el-image__inner),
+  :deep(.scene-edit-resource-card__thumbnail .el-image__inner) {
     box-sizing: border-box;
     padding: 6px;
     object-fit: contain;

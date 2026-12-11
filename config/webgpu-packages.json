@@ -2,6 +2,6 @@
   "active": "development",
   "packages": {
     "stable": "unity-web/player",
-    "development": "unity-web-development/player"
+    "development": "unity-web-development/versions/20261210-17303b/player"
   }
 }

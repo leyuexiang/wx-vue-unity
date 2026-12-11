@@ -10,6 +10,7 @@ import {
   getDim3dModelFileAccess,
   getDim3dModelUploadSourceLabel,
   type Dim3dModelFileAccess,
+  type Dim3dModelUploadSource,
 } from '@/servers/manual/dim3d/api/resource'
 import {
   createDim3dModelCategoryLabelMap,
@@ -38,7 +39,9 @@ export type ResolvedModelResource = FileModel & {
   /** 兼容资源面板现有卡片 key，使用模型记录编号而不是随机值。 */
   id: string
   resourceId: string
-  /** 来源只用于资源卡片展示，场景持久化继续使用稳定的文件资源编号。 */
+  /** 图形标记使用服务端来源枚举，历史数据缺失时保留为空。 */
+  uploadSource: Dim3dModelUploadSource | null
+  /** 完整来源用于悬停与辅助阅读，场景持久化继续使用稳定的文件资源编号。 */
   uploadSourceLabel: string
 }
 
@@ -89,7 +92,10 @@ const resolveModelFile = async (
     }
     return access
   })
-  return { file, uploadSource: file.uploadSource ?? directory.uploadSource ?? model.uploadSource }
+  // 只接受已有两种来源，兼容旧接口返回空值或其他历史来源。
+  const declaredSource = file.uploadSource ?? directory.uploadSource ?? model.uploadSource
+  const uploadSource = declaredSource === 'WEB' || declaredSource === 'UNITY_EDITOR' ? declaredSource : null
+  return { file, uploadSource }
 }
 
 /** 按 ossId 查询模型封面，失败时返回空串并由卡片使用默认图。 */
@@ -133,6 +139,7 @@ const toModelItem = async (
     filePath,
     fileType,
     resourceId,
+    uploadSource,
     uploadSourceLabel: getDim3dModelUploadSourceLabel(uploadSource),
     // 草稿持久化受管资源编号，由播放器读取当前修订。发布时后端独立冻结修订。
     resourceAsset: { id: file.id, url: filePath, ...(managed ? {} : { version: file.id }) },

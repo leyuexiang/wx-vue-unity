@@ -36,7 +36,7 @@ describe('受控发布模型从资源市场进入场景', () => {
     expect(api.page).toHaveBeenCalledWith(expect.objectContaining({ resourceBelong: 'SYSTEM', status: 'ONLINE' }))
     expect(api.detail).not.toHaveBeenCalled()
     expect(api.file).toHaveBeenCalledExactlyOnceWith(resourceId)
-    expect(groups[0]!.children[0]!.uploadSourceLabel).toBe('Unity 编辑器')
+    expect(groups[0]!.children[0]).toMatchObject({ uploadSource: 'UNITY_EDITOR', uploadSourceLabel: 'Unity 编辑器' })
     const object = mapEditorCreationToSceneObject(groups[0]!.children[0]!, { point: { clientX: 20, clientY: 10 } })!
     expect(object.asset).toMatchObject({ id: resourceId, kind: 'unity-model', url: `unity-resource://${resourceId}` })
     // 文件访问中的修订只描述当下状态，草稿保存仍按稳定编号加载当前修订。
@@ -71,6 +71,8 @@ describe('受控发布模型从资源市场进入场景', () => {
       ['详情关联', `unity-resource://${resourceId}`], ['历史模型', 'https://legacy.invalid/car.glb'],
     ])
     expect(groups[0]!.children.map(item => item.uploadSourceLabel)).toEqual(['网页上传', '来源未知'])
+    // 网页来源来自目录详情，旧文件缺少来源时必须留空，避免错误渲染任一标记。
+    expect(groups[0]!.children.map(item => item.uploadSource)).toEqual(['WEB', null])
     expect(api.file).toHaveBeenCalledTimes(2)
     expect(api.file).toHaveBeenCalledWith(resourceId)
     expect(api.file).toHaveBeenCalledWith(legacyFileId)

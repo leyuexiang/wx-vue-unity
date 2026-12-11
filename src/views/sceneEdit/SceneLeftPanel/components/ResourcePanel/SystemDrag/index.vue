@@ -10,6 +10,7 @@
         clearable
       />
     </div>
+    <ModelSourceLegend v-if="dim3dModelGroups.length" />
     <el-scrollbar class="scene-edit-resource-scroll">
       <div class="scene-edit-resource-groups">
         <el-collapse v-model="activeNames" expand-icon-position="left">
@@ -29,19 +30,21 @@
                 :key="getDragItemKey(base)"
                 class="scene-edit-resource-card"
                 :class="{ 'scene-edit-resource-card--model': 'uploadSourceLabel' in base }"
+                :title="'uploadSourceLabel' in base ? `${base.name} · ${base.uploadSourceLabel}` : undefined"
               >
-                <img
-                  draggable="false"
-                  @dragstart.prevent
-                  @drag.prevent
-                  :src="base.icon || errorImage"
-                  class="scene-edit-resource-card__image"
-                />
-                <span class="scene-edit-resource-card__name">{{ base.name }}</span>
-                <!-- 目录模型显示服务端来源，几何体等内置项沿用已有卡片样式。 -->
-                <span v-if="'uploadSourceLabel' in base" class="scene-edit-resource-card__source" :title="`上传来源：${base.uploadSourceLabel}`">
-                  {{ base.uploadSourceLabel }}
+                <!-- 只有目录模型带来源信息，内置几何体等资源仍使用普通缩略图。 -->
+                <span class="scene-edit-resource-card__thumbnail" :data-model-source="'uploadSource' in base ? base.uploadSource : undefined">
+                  <img
+                    draggable="false"
+                    @dragstart.prevent
+                    @drag.prevent
+                    :src="base.icon || errorImage"
+                    alt=""
+                    class="scene-edit-resource-card__image"
+                  />
                 </span>
+                <span class="scene-edit-resource-card__name">{{ base.name }}</span>
+                <span v-if="'uploadSourceLabel' in base" class="sr-only">上传来源：{{ base.uploadSourceLabel }}</span>
               </div>
             </div>
             <p v-if="item.key === 'camera' && firstPersonDisabledReason" class="first-person-disabled-hint">
@@ -56,6 +59,8 @@
 
 <script setup lang="ts">
 import { Search } from '@element-plus/icons-vue'
+import ModelSourceLegend from '../ModelSourceLegend.vue'
+import { setModelCardDragImage } from '../modelCardDragImage'
 import errorImage from '@/assets/images/error.png'
 import { systemDataList } from '@/config/leftDragDataList'
 import { filterDataList } from '@/utils/utils'
@@ -132,6 +137,7 @@ const onDragStart = (event: DragEvent, item: SystemDragItem) => {
     event.preventDefault()
     return
   }
+  if ('uploadSourceLabel' in item) setModelCardDragImage(event)
   $eventBus?.emit(MITT_ON_KEY_ENUM.MODEL_DRAG_START, item)
 }
 
