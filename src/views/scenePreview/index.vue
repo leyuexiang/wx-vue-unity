@@ -333,6 +333,8 @@ const mountSceneDefinitionPreview = async (
         mode: 'webgpu',
         webBootstrapUrl: unityRenderConfig.webgpu.bootstrapUrl,
         publicationResources: fixedResources,
+        // 预览始终锁定票据对应的场景修订。
+        getRevisionNo: () => fixed.revisionNo,
         publicationStreaming: Boolean(fixed.fragmentApi),
         getHost: () => null,
         onBuildProgress: (percentage) => {
@@ -499,7 +501,7 @@ const openPreview = async (password?: string) => {
       previewAccessMessage.value = '访问凭证已失效，请重新获取或输入有效凭证。'
     }
     const fixed = await loadFixedScenePublication(
-      fixedId, password, previewCloseController.signal, expireCurrentPublication,
+      fixedId, password, previewCloseController.signal, expireCurrentPublication, managedTicket?.platform,
     )
     if (previewClosed) {
       fixed.dispose?.()

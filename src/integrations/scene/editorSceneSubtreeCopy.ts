@@ -13,7 +13,7 @@ const independentReferenceFields = new Set([
 ])
 
 /** 只改写有合同的实例引用；不确定的编号要求先处理扩展再复制。 */
-function prepareSubtreeCopy(
+export function prepareSubtreeCopy(
   copy: SceneObject,
   copies: ReadonlyMap<string, string>,
   source: SceneObject,

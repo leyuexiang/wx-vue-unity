@@ -84,6 +84,8 @@ export function createCopySceneSubtreesCommand(
           const source = nodesById.get(sourceId)!
           const copy = structuredClone(source)
           copy.id = copyId
+          // 共享模型资源不代表共享烘焙位置，子树每个副本都必须解除原始摆放绑定。
+          delete copy.placementKey
           if (copy.parentInstanceId) copy.parentInstanceId = copies.get(copy.parentInstanceId) ?? copy.parentInstanceId
           const order = rootOrder.get(sourceId)
           if (order !== undefined) {

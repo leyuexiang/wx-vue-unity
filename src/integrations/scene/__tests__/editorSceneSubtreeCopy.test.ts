@@ -3,6 +3,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createSceneDefinition, createViewportHost, type SceneObject, type ViewportHost } from '@/scene-platform'
 import { clearActiveSceneViewportHost, setActiveSceneViewportHost } from '../editorScenePlatformHost'
 import { copyEditorSceneSubtrees } from '../editorSceneSubtreeCopy'
+import { duplicateEditorSceneObjectWithCommand } from '../editorSceneObjectMutationAdapter'
+import { assembleSceneDefinitionFromRuntimeFragments } from '../sceneRuntimeFragmentAssembler'
 import { dispatchEditorHistory } from '../editorSceneUndoRedoAdapter'
 import { saveEditorSceneDefinition } from '../editorSceneSaveAdapter'
 import { serializeSceneDefinitionToFourPackages, type SceneFourPackagePayload } from '../sceneFourPackage'
@@ -33,6 +35,7 @@ async function setup(locked = false) {
       } },
       node('second', 2),
       { ...node('leaf', 3, 'parent'), locked, type: 'model',
+        placementKey: 'baked-leaf',
         asset: { id: 'shared-model', kind: 'model', url: 'https://example.test/model.glb' } },
       node('external', 4),
     ],
@@ -56,6 +59,34 @@ afterEach(() => {
 })
 
 describe('三维子树批量复制', () => {
+  it('单个模型旧入口复制及撤销重做只保留原件摆放键', async () => {
+    const { store, commandBus } = await setup()
+    const leaf = store.getObject('leaf')!
+    store.upsertObject({ ...leaf, asset: { ...leaf.asset!, id: '1234' }, metadata: {
+      instanceDefinition: { schemaVersion: 'jtyf.instance-definition.v1',
+        identity: { instanceId: 'leaf', instanceType: 'Model', sceneId },
+        resource: { resourceId: '1234' }, pages: { base: { name: 'leaf' }, data: { bindings: [] } } },
+      deviceBinding: { owner: { domain: 'threeD', instanceId: 'leaf' }, deviceId: 'device-1' },
+    } })
+    const result = duplicateEditorSceneObjectWithCommand({ store, commandBus, objectId: 'leaf' })
+    if (result.status !== 'applied') throw new Error('单对象复制未生效')
+    expect(store.getObject(result.duplicatedObjectId)).not.toHaveProperty('placementKey')
+    expect(store.getObject(result.duplicatedObjectId)?.metadata).toMatchObject({
+      instanceDefinition: { identity: { instanceId: result.duplicatedObjectId }, resource: { resourceId: '1234' } },
+      deviceBinding: { owner: { instanceId: result.duplicatedObjectId }, deviceId: 'device-1' },
+    })
+    expect(store.getObject('leaf')?.metadata?.instanceDefinition).toMatchObject({ identity: { instanceId: 'leaf' } })
+    expect(commandBus.undo()).toBe(true)
+    expect(store.getObject('leaf')?.placementKey).toBe('baked-leaf')
+    expect(commandBus.redo()).toBe(true)
+    const payload = serializeSceneDefinitionToFourPackages(store.getScene())
+    const reopened = assembleSceneDefinitionFromRuntimeFragments({
+      manifest: { fragmentType: 'manifest', fragmentKey: sceneId, contentJson: JSON.stringify(payload) },
+      options: { sceneId },
+    })
+    expect(reopened.objects.filter(item => item.placementKey).map(item => item.id)).toEqual(['leaf'])
+  })
+
   it('合并重叠选区，保持外部引用并重定向跨子树引用，一步撤销和重做', async () => {
     const options = await setup()
     const { host, store, commandBus } = options
@@ -187,6 +218,14 @@ describe('三维子树批量复制', () => {
     })
     const body = saveAll.mock.lastCall![0]
     const saved = JSON.parse(body.threeDJson)
+    // 同一模型共享资源，原实例独占烘焙位置；保存后重新组装也应保持这一关系。
+    expect(saved.objects.find((entry: { instanceId: string }) => entry.instanceId === 'leaf').placementKey).toBe('baked-leaf')
+    expect(saved.objects.find((entry: { instanceId: string }) => entry.instanceId === leaf!.id)).not.toHaveProperty('placementKey')
+    const reopened = assembleSceneDefinitionFromRuntimeFragments({
+      manifest: { fragmentType: 'manifest', fragmentKey: sceneId, contentJson: JSON.stringify(body) },
+      options: { sceneId },
+    })
+    expect(reopened.objects.filter((object) => object.placementKey)).toMatchObject([{ id: 'leaf', placementKey: 'baked-leaf' }])
     expect(saved.streaming.chunks[0]).toMatchObject({ extension: '保留', objectIds: ['leaf', 'external', 'unloaded', leaf!.id] })
     expect(saved.objects.find((entry: { instanceId: string }) => entry.instanceId === leaf!.id)).toMatchObject({
       parentInstanceId: parent!.id, resourceRefKeys: ['shared-model'],

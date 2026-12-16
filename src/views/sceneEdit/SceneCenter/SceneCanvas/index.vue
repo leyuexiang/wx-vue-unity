@@ -366,6 +366,8 @@ onMounted(async () => {
       scene,
       ...(props.renderMode ? { runtimeFactory: (definition: typeof scene) => new UnityEditorSceneRuntime(definition.type, {
         mode: props.renderMode!,
+        // 保存后父组件更新锁定修订，下一次投影直接使用新的授权上下文。
+        getRevisionNo: () => props.revisionNo,
         cloudConfig: props.renderMode === 'cloud' ? {
           signalUrl: unityRenderConfig.cloud.signalUrl,
           appId: unityRenderConfig.cloud.appId,

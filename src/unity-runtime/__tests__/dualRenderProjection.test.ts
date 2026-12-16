@@ -140,6 +140,37 @@ describe('dual Unity render contract', () => {
     expect(decodeUnityRpcResponse({ id: 'req-1', result: envelope }, 'req-1')).toEqual(envelope)
   })
 
+  it.each([-90, -89.99, 89.98, 90])('本地与地理旋转在 %s° 附近往返后，非均匀缩放矩阵各列满足烘焙容差', degrees => {
+    const radians = Math.PI / 180
+    const scale: [number, number, number] = [18, 0.3, 14]
+    const base = { id: 'box', name: '模型', type: 'primitive' as const, visible: true, locked: false, order: 0,
+      metadata: { editorGeometryType: 'BoxGeometry' } }
+    // 不比较不唯一的欧拉角，而是逐列比较播放器真正使用的旋转缩放矩阵。
+    const columns = ([x, y, z, w]: number[]) => [
+      [1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)],
+      [2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)],
+      [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)],
+    ].map((column, i) => column.map(component => component * scale[i]!))
+    for (const kind of ['local', 'geo'] as const) {
+      const transform = kind === 'local'
+        ? { kind, position: [1, 2, 3] as [number, number, number], scale,
+          rotation: [37 * radians, degrees * radians, -21 * radians] as [number, number, number] }
+        : { kind, longitude: 104, latitude: 30, height: 500, altitudeMode: 'absolute' as const,
+          heading: 37 * radians, pitch: degrees * radians, roll: -21 * radians, scale }
+      const projected = projectObjectForUnity({ ...base, transform }).transform
+      const expected = columns(projected.rotation.value)
+      // 模拟单精度传输偏差；删除精确四元数，强制校验欧拉反解本身。
+      projected.rotation.value = projected.rotation.value.map(v => Math.fround(v * 1.00001)) as typeof projected.rotation.value
+      const restored = fromUnityTransform(projected)
+      if (restored.kind === 'geo') delete restored.orientationQuaternion
+      const again = projectObjectForUnity({ ...base, transform: restored }).transform
+      expect(again.scale).toEqual(scale)
+      columns(again.rotation.value).forEach((column, i) => {
+        expect(Math.hypot(...column.map((component, j) => component - expected[i]![j]!))).toBeLessThan(1e-5)
+      })
+    }
+  })
+
   it('round trips Three XYZ rotations through Unity quaternions', () => {
     const rotation: [number, number, number] = [0.3, -0.4, 0.7]
     const object = { id: 'box', name: 'Box', type: 'primitive' as const, visible: true,

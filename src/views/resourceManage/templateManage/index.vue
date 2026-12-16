@@ -13,8 +13,8 @@
       @tab-change="selectTemplateType"
     >
       <template #actions>
-        <!-- 本轮未接入新增接口和文件上传，保留设计位置但禁用，避免出现没有持久化能力的伪操作。 -->
-        <el-tooltip content="新增模板功能暂未开放" placement="bottom">
+        <!-- 光照模板只能由美术入口发布，不向目录管理人员展示普通新增操作。 -->
+        <el-tooltip v-if="activeTemplateType !== DIM3D_TEMPLATE_TYPE.LIGHTING" content="新增模板功能暂未开放" placement="bottom">
           <span>
             <el-button
               class="manage-model-page__add-button"
@@ -140,7 +140,9 @@
               <el-button
                 v-if="String(slotProps.record.templateSceneId ?? '').trim()"
                 class="manage-model-card__edit manage-scene-card__enter"
-                title="从模板创建场景"
+                :title="slotProps.record.templateType === DIM3D_TEMPLATE_TYPE.LIGHTING && !getLightingCreationVersion(slotProps.record)
+                  ? '光照模板尚未上线或当前光照组合未通过双端验证' : '从模板创建场景'"
+                :disabled="slotProps.record.templateType === DIM3D_TEMPLATE_TYPE.LIGHTING && !getLightingCreationVersion(slotProps.record)"
                 :loading="isOperationPending(slotProps.record.id)"
                 @click.stop.prevent="openCreateSceneDialog(slotProps.record)"
               >
@@ -260,10 +262,38 @@
         <el-form-item label="场景名称" required>
           <el-input v-model="sceneCreationName" maxlength="100" placeholder="请输入新场景名称" />
         </el-form-item>
-        <!-- 三维和混合模板显示锁定的来源类型，纯二维模板可以切换到任一类型。 -->
-        <el-form-item label="场景类型">
-          <SceneTypeRadioGroup v-model="sceneCreationType" :disabled="sceneCreationTemplate?.saveScope !== 'twoD'" />
+        <el-form-item v-if="sceneCreationTemplate?.templateVersionNo" label="光照模板">
+          发布版本 {{ sceneCreationTemplate.templateVersionNo }}
         </el-form-item>
+        <el-form-item label="场景类型">
+          <!-- 光照模板仅支持普通场景时直接展示固定类型，避免用户选到无法提交的选项。 -->
+          <span v-if="sceneCreationTemplate?.templateVersionNo && !sceneCreationTemplate.lightingGisVerified">
+            普通三维场景（非GIS）
+          </span>
+          <SceneTypeRadioGroup v-else v-model="sceneCreationType"
+            :disabled="!sceneCreationTemplate?.templateVersionNo && sceneCreationTemplate?.saveScope !== 'twoD'" />
+        </el-form-item>
+        <template v-if="sceneCreationTemplate?.lightingGisVerified && sceneCreationType === 'gis'">
+          <el-form-item label="经度（度）" required>
+            <el-input-number v-model="creationAnchor.longitude" :min="-180" :max="180" :precision="7"
+              aria-label="经度（度）" style="width: 100%" />
+          </el-form-item>
+          <el-form-item label="纬度（度）" required>
+            <el-input-number v-model="creationAnchor.latitude" :min="-90" :max="90" :precision="7"
+              aria-label="纬度（度）" style="width: 100%" />
+          </el-form-item>
+          <el-form-item label="绝对高程（米）" required>
+            <el-input-number v-model="creationAnchor.height" :precision="3"
+              aria-label="绝对高程（米）" style="width: 100%" />
+          </el-form-item>
+          <el-form-item label="模板朝向">
+            <el-radio-group v-if="sceneCreationTemplate.allowQuarterTurn" v-model="creationHeading">
+              <el-radio :value="0">沿用烘焙朝向（0°）</el-radio>
+              <el-radio :value="90">顺时针转向 90°</el-radio>
+            </el-radio-group>
+            <span v-else>沿用烘焙朝向（0°）</span>
+          </el-form-item>
+        </template>
       </el-form>
       <template #footer>
         <el-button :disabled="sceneCreationSubmitting" @click="sceneCreationVisible = false">取消</el-button>
@@ -302,6 +332,7 @@ import {
 } from '@/servers/manual/dim3d/api/dictionary'
 import {
   changeDim3dTemplateStatus,
+  DIM3D_TEMPLATE_TYPE,
   changeDim3dSceneTemplateStatus,
   pageDim3dTemplate,
   readDim3dTemplateMetadata,
@@ -321,19 +352,25 @@ import {
 import ManageFilterBar from '../../manageShared/ManageFilterBar.vue'
 import ManagePageTopBar from '../../manageShared/ManagePageTopBar.vue'
 import SceneTypeRadioGroup from '../../SceneManage/SceneTypeRadioGroup.vue'
-import { DEFAULT_SCENE_CREATION_TYPE } from '../../SceneManage/sceneType'
+import { DEFAULT_GIS_SCENE_ANCHOR, DEFAULT_SCENE_CREATION_TYPE } from '../../SceneManage/sceneType'
 import { useManageTheme } from '../../manageShared/manageTheme'
 import EditDialog from './EditDialog.vue'
 import type { TemplateEditRecord } from './templateEditState'
-import { DEFAULT_TEMPLATE_TYPE, TEMPLATE_TYPE_OPTIONS } from './config'
+import { DEFAULT_TEMPLATE_TYPE, MANAGEMENT_TEMPLATE_TYPES } from './config'
 import {
+  assertCreatedTemplateScene,
+  createLightingGeoFields,
+  canCreateLightingGis,
   createTemplateListRequestParams,
   getTemplatePageAfterDeletion,
+  getLightingCreationVersion,
   getTemplateSnapshotLabel,
   hasTemplateCreationMetadata,
   isTemplateBusinessId,
+  prepareTemplateSceneCreationAttempt,
   resolveTemplateSnapshotMetadata,
   type TemplateListFilterState,
+  type TemplateSceneCreationAttempt,
 } from './templateState'
 
 const statusOptions = [
@@ -408,7 +445,7 @@ const manageCardActionIcons = computed(() =>
 
 const activeTemplateType = ref<Dim3dTemplateType>(DEFAULT_TEMPLATE_TYPE)
 /** 固定页签无需进入响应式系统，避免为不会变化的配置创建代理和更新依赖。 */
-const templateTabs = TEMPLATE_TYPE_OPTIONS
+const templateTabs = MANAGEMENT_TEMPLATE_TYPES
 const draftFilters = reactive<Omit<TemplateListFilterState, 'category' | 'templateType'>>({
   search: '',
   status: 'all',
@@ -432,7 +469,7 @@ const templateEditType = ref<Dim3dTemplateType>(DEFAULT_TEMPLATE_TYPE)
 type TemplateCategoryOption = { value: string; label: string }
 
 /**
- * 行业方案和展厅模板分别缓存自己的分类编码、中文名称和统计结果，避免切换页签时复用
+ * 不同类型分别缓存自己的分类编码、中文名称和统计结果，避免切换页签时复用
  * 错误字典。Map 按模板类型索引，只有当前类型的数据会暴露给筛选器和卡片。
  */
 const categoriesByTemplateType = ref(new Map<Dim3dTemplateType, TemplateCategoryOption[]>())
@@ -469,12 +506,18 @@ const getTemplateCardMetadata = (row: Dim3dTemplatePageVo): Dim3dTemplateMetadat
 
 /** 弹窗保存本次创建的快照编号和范围，每次打开都从默认值或模板来源初始化。 */
 const sceneCreationTemplate = shallowRef<{
+  lightingGisVerified: boolean
+  allowQuarterTurn: boolean
+  templateVersionNo?: number
   id: string
   sceneId: string
   description: string
   saveScope: Dim3dTemplateSaveScope
 }>()
 const sceneCreationVisible = ref(false)
+const creationHeading = ref<0 | 90>(0)
+// 每次打开都恢复地图初始值，不复用前一模板的地理定位。
+const creationAnchor = reactive<{ longitude: number; latitude: number; height: number }>({ ...DEFAULT_GIS_SCENE_ANCHOR })
 const sceneCreationOpening = ref(false)
 const sceneCreationName = ref('')
 const sceneCreationType = ref<Dim3dTemplateSceneType>(DEFAULT_SCENE_CREATION_TYPE)
@@ -482,7 +525,7 @@ const sceneCreationSubmitting = computed(() =>
   !!sceneCreationTemplate.value && pendingOperationIds.value.has(sceneCreationTemplate.value.id),
 )
 /** 请求结果不明时，重试同一组输入沿用编号，避免服务已经写入后再创建一个实例。 */
-let sceneCreationRequest: { name: string; targetSceneType: Dim3dTemplateSceneType; requestId: string } | undefined
+let sceneCreationRequest: TemplateSceneCreationAttempt | undefined
 
 const list = computed(() =>
   originList.value.map((item, index) => {
@@ -491,7 +534,9 @@ const list = computed(() =>
         ? String(item.id)
         : createStableTemplateKey(item, index)
     const coverImageId = String(item.coverImageId ?? item.coverAssetId ?? '').trim()
-    const templateSnapshotLabel = item.templateSceneId
+    const templateSnapshotLabel = item.templateType === DIM3D_TEMPLATE_TYPE.LIGHTING
+      ? item.publishedVersionNo ? `发布版本 ${item.publishedVersionNo}` : '暂无发布版本'
+      : item.templateSceneId
       ? getTemplateSnapshotLabel(getTemplateCardMetadata(item))
       : ''
     const category =
@@ -786,7 +831,7 @@ onBeforeUnmount(() => {
 /** 切换类型后重置分类和页码，且只发起一轮列表及一轮当前类型分类统计。 */
 const selectTemplateType = (value: string) => {
   if (
-    !TEMPLATE_TYPE_OPTIONS.some((type) => type.value === value) ||
+    !templateTabs.some((type) => type.value === value) ||
     activeTemplateType.value === value
   )
     return
@@ -863,7 +908,13 @@ const openCreateSceneDialog = async (record: TemplateCardRecord) => {
     return
   }
 
-  if (!hasTemplateCreationMetadata(getTemplateCardMetadata(record))) {
+  const lighting = record.templateType === DIM3D_TEMPLATE_TYPE.LIGHTING
+  const templateVersionNo = getLightingCreationVersion(record)
+  if (lighting && !templateVersionNo) {
+    ElMessage.warning('光照模板尚未上线或当前光照组合未通过双端验证')
+    return
+  }
+  if (!lighting && !hasTemplateCreationMetadata(getTemplateCardMetadata(record))) {
     const requestId = latestListRequestId.value
     sceneCreationOpening.value = true
     setOperationPending(record.id, true)
@@ -875,7 +926,10 @@ const openCreateSceneDialog = async (record: TemplateCardRecord) => {
     }
     if (requestId !== latestListRequestId.value) return
   }
-  const { saveScope, sceneType } = getTemplateCardMetadata(record)
+  // 美术母版不依赖业务来源场景，始终按三维模板初始化。
+  const { saveScope, sceneType } = lighting
+    ? { saveScope: 'threeD', sceneType: 'local3d' } as const
+    : getTemplateCardMetadata(record)
   if (!saveScope) {
     ElMessage.warning('未能读取模板保存范围，请稍后重试')
     return
@@ -885,8 +939,13 @@ const openCreateSceneDialog = async (record: TemplateCardRecord) => {
     ElMessage.warning('当前模板缺少有效的来源场景类型，无法创建场景')
     return
   }
-  sceneCreationTemplate.value = { id: record.id, sceneId: templateSceneId, description: record.description, saveScope }
+  // 弹窗按打开瞬间的发布版和能力构造，列表刷新不能悄悄放开另一版本的能力。
+  sceneCreationTemplate.value = { id: record.id, sceneId: templateSceneId, description: record.description,
+    saveScope, templateVersionNo, lightingGisVerified: canCreateLightingGis(record),
+    allowQuarterTurn: canCreateLightingGis(record, 90) }
+  creationHeading.value = 0
   sceneCreationName.value = `${record.name}实例`.slice(0, 100)
+  if (lighting) Object.assign(creationAnchor, DEFAULT_GIS_SCENE_ANCHOR)
   sceneCreationType.value = targetSceneType
   sceneCreationRequest = undefined
   sceneCreationVisible.value = true
@@ -897,23 +956,36 @@ const createSceneFromTemplate = async () => {
   const template = sceneCreationTemplate.value
   const name = sceneCreationName.value.trim()
   if (!template || !sceneCreationVisible.value || !name || sceneCreationSubmitting.value) return
-  const targetSceneType = sceneCreationType.value
-  const requestId = sceneCreationRequest?.name === name && sceneCreationRequest.targetSceneType === targetSceneType
-    ? sceneCreationRequest.requestId : `tpl6-${createDim3dSceneClientKey()}`
-  sceneCreationRequest = { name, targetSceneType, requestId }
+  let geoFields: ReturnType<typeof createLightingGeoFields> | undefined
+  if (template.templateVersionNo && sceneCreationType.value === 'gis') {
+    try {
+      if (!template.lightingGisVerified) throw new Error('光照模板地理场景尚未通过验证')
+      if (creationHeading.value === 90 && !template.allowQuarterTurn) throw new Error('当前模板尚未验证 90° 转向')
+      geoFields = createLightingGeoFields(creationAnchor, creationHeading.value)
+    } catch (error) {
+      ElMessage.warning(error instanceof Error ? error.message : '地图锚点无效')
+      return
+    }
+  }
+  // 请求号和网络提交共用这份输入，确保校对回执时仍使用提交瞬间的模板和场景类型。
+  const payload = {
+    templateSceneId: template.sceneId,
+    ...geoFields,
+    ...(template.templateVersionNo ? { templateVersionNo: template.templateVersionNo } : {}),
+    name,
+    targetSceneType: sceneCreationType.value,
+    sceneDesc: template.description === '--' ? undefined : template.description,
+  }
+  sceneCreationRequest = prepareTemplateSceneCreationAttempt(
+    payload, sceneCreationRequest, () => `tpl6-${createDim3dSceneClientKey()}`,
+  )
   setOperationPending(template.id, true)
   try {
     const response = await createDim3dSceneFromTemplate({
-      templateSceneId: template.sceneId,
-      requestId,
-      name,
-      targetSceneType,
-      sceneDesc: template.description === '--' ? undefined : template.description,
+      ...payload,
+      requestId: sceneCreationRequest.requestId,
     })
-    const sceneId = String(response.data?.sceneId ?? '').trim()
-    if (!sceneId) throw new Error(response.msg || '接口未返回新场景编号')
-    // 验证回执，避免服务部署版本遗漏目标类型时把错误场景误报为创建成功。
-    if (response.data?.sceneType !== targetSceneType) throw new Error('新场景类型与所选类型不一致，请检查服务版本')
+    assertCreatedTemplateScene(payload, response.data, response.msg)
     sceneCreationVisible.value = false
     ElMessage.success('场景创建成功')
     await router.push({ name: 'sceneManage' })

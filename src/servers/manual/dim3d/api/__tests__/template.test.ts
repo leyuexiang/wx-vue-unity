@@ -11,6 +11,14 @@ vi.mock('../constants', () => ({
 import { DIM3D_TEMPLATE_TYPE, editDim3dSceneTemplate, getDim3dSceneTemplateInfo, getDim3dTemplateInfo, pageDim3dTemplate } from '../template'
 import { createSnapshotTemplateEditPayload } from '@/views/resourceManage/templateManage/templateEditState'
 
+it.each(['array', 'rows', 'list', 'items', 'records'])('合并目录 %s 结构统一美术模板类型', async field => {
+  const rows = [{ templateType: 'LIGHTING', sourceType: 'ART_BAKED', publishedVersionNo: 3 }]
+  requestMock.mockResolvedValue({ code: 200, data: field === 'array' ? rows : { [field]: rows } })
+  expect((await pageDim3dTemplate({ includeSnapshots: true })).rows[0]).toEqual({
+    ...rows[0], templateType: DIM3D_TEMPLATE_TYPE.LIGHTING,
+  })
+})
+
 /** 编辑表单用字典类型编码匹配下拉选项，详情的契约枚举需在请求边界转换。 */
 it.each([
   ['INDUSTRY', DIM3D_TEMPLATE_TYPE.INDUSTRY],

@@ -1,4 +1,5 @@
 import request from '@/request'
+import type { LightingPlatform } from '@/scene-core/model/lightingTemplate'
 import { authContext } from '@/auth/authContext'
 import { DIM3D_PLATFORM_API_PREFIX } from '@/servers/manual/dim3d/api/constants'
 import type { Dim3dSceneDetailVo } from '@/servers/manual/dim3d/api/scene'
@@ -18,6 +19,8 @@ export interface FixedPublicationReceipt {
   alreadyPublished?: boolean
 }
 export interface PublicationReadTicket {
+  /** 仅旧网页票据可缺省平台，桌面签发与续期必须显式回传。 */
+  platform?: LightingPlatform
   publicationId: string
   ticketId: string
   token: string
@@ -66,11 +69,16 @@ export async function publishCurrentScene(sceneId: string, revisionNo: number, r
   return data
 }
 
-export async function issuePublicationTicket(publicationId: string, expiresInSeconds = 300): Promise<PublicationReadTicket> {
+export async function issuePublicationTicket(publicationId: string, expiresInSeconds = 300,
+  platform: LightingPlatform = 'WebGL'): Promise<PublicationReadTicket> {
   publicationIdValue(publicationId)
   if (!Number.isInteger(expiresInSeconds) || expiresInSeconds < 60 || expiresInSeconds > 3600) throw new Error('凭证有效期必须在 60 到 3600 秒之间')
-  const ticket = await call<PublicationReadTicket>(`publication/${publicationId}/ticket`, 'POST', { expiresInSeconds })
+  // 固定发布预览页使用内嵌网页播放器，首次签发与后续续期均绑定同一构建平台。
+  const ticket = await call<PublicationReadTicket>(`publication/${publicationId}/ticket`, 'POST', { expiresInSeconds, platform })
   if (ticket.publicationId !== publicationId || ticket.scope !== 'READ' || !/^TKT-[1-9]\d{0,18}$/.test(ticket.ticketId) || !/^[A-Za-z0-9_-]{40,256}$/.test(ticket.token) || ticket.expiresInSeconds !== expiresInSeconds) throw new Error('发布凭证响应无效')
+  if ((ticket.platform === undefined ? 'WebGL' : ticket.platform) !== platform) {
+    throw new Error(`发布凭证回执平台与请求的 ${platform} 不一致`)
+  }
   return ticket
 }
 export const revokePublicationTicket = (ticketId: string) => {
@@ -93,6 +101,8 @@ export function renewManagedPreviewTicket(initial: PublicationReadTicket, option
 }) {
   const identity = authContext.get()
   let current = initial
+  // 首次签发决定整个预览会话的构建目标，续期绝不根据新响应切换平台。
+  const platform = initial.platform ?? 'WebGL'
   let deadline = Date.now() + initial.expiresInSeconds * 1000
   let timer: ReturnType<typeof setTimeout> | undefined
   let stopped = false
@@ -105,8 +115,11 @@ export function renewManagedPreviewTicket(initial: PublicationReadTicket, option
       stop(); options.onExpired(); return
     }
     try {
-      const next = await (options.issue ?? issuePublicationTicket)(current.publicationId, current.expiresInSeconds)
+      const next = await (options.issue ?? issuePublicationTicket)(current.publicationId, current.expiresInSeconds, platform)
       if (stopped) return
+      if (next.publicationId !== initial.publicationId || (next.platform === undefined ? 'WebGL' : next.platform) !== platform) {
+        throw new Error('续期凭证不属于当前发布或平台')
+      }
       current = next; deadline = Date.now() + next.expiresInSeconds * 1000
       options.onTicket(next)
       schedule(Math.max(1000, next.expiresInSeconds * 1000 - 30000))

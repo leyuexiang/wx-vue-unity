@@ -38,6 +38,8 @@ export interface UnityGeospatialScene {
 }
 
 export interface SceneObject {
+  /** 仅原始烘焙模型携带，复制后的普通实例不参与光照还原。 */
+  placementKey?: string
   instanceId: string
   objectType: SceneObjectType
   name: string
@@ -52,6 +54,10 @@ export interface SceneObject {
 }
 
 export interface SceneResource {
+  /** 资源按播放器实际平台冻结，修订保留十进制字符串以避免精度丢失。 */
+  platform?: import('./lightingTemplate').LightingPlatform
+  revision?: string
+  manifestSha256?: string
   resourceKey: string
   assetId: string
   kind: string
@@ -74,6 +80,7 @@ export interface UnityCameraConfig {
 }
 
 export interface SceneDefinition {
+  lightingTemplate?: import('./lightingTemplate').ProjectedLighting
   camera?: UnityCameraConfig
   schemaVersion: 1
   id: string

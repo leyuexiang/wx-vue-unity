@@ -3,10 +3,11 @@ import { getDim3dHeaders } from './auth'
 import { DIM3D_PLATFORM_API_PREFIX } from './constants'
 import type { Dim3dSceneDetailResponse } from './scene'
 
-/** 模板所属业务类型。两个值由产品固定，不再依赖系统字典接口动态下发。 */
+/** 模板类型也是各自分类字典的编码，光照类型只允许美术发布入口产生。 */
 export const DIM3D_TEMPLATE_TYPE = Object.freeze({
   INDUSTRY: 'dim3d_template_industry',
   EXHIBITION: 'dim3d_template_exhibition',
+  LIGHTING: 'dim3d_template_lighting',
 } as const)
 
 export type Dim3dTemplateType = (typeof DIM3D_TEMPLATE_TYPE)[keyof typeof DIM3D_TEMPLATE_TYPE]
@@ -39,6 +40,16 @@ export interface Dim3dTemplatePageParams {
 
 /** 模板列表记录。接口未返回的展示字段由页面适配层统一降级为占位文案。 */
 export interface Dim3dTemplatePageVo {
+  /** 目录编辑版与已发布版独立，实例创建只允许绑定已发布版。 */
+  sourceType?: 'BUSINESS_SCENE' | 'ART_BAKED'
+  /** 仅服务端明确确认本版本双端地理验收完成时才允许选择地图锚点。 */
+  lightingGisVerified?: boolean
+  /** 服务端按两端实际验证结果返回允许的模板朝向，不以自由数值替代。 */
+  lightingGeoHeadingDegrees?: number[]
+  lightingProfile?: import('@/scene-core/model/lightingTemplate').LightingProfile
+  currentVersionNo?: number
+  publishedVersionNo?: number
+  templateVersionNo?: number
   /** 合并目录返回记录来源，独立快照目录由调用方补齐该标识。 */
   recordKind?: 'FILE' | 'SNAPSHOT'
   id?: string | number
@@ -207,7 +218,8 @@ export async function pageDim3dSceneTemplate(
   )
 }
 
-export async function getDim3dSceneTemplateInfo(id: string, options?: Record<string, unknown>) {
+/** 不指定版本时读取管理端编辑版；指定时由服务端复核该版本访问权限。 */
+export async function getDim3dSceneTemplateInfo(id: string, options?: Record<string, unknown>, templateVersionNo?: number) {
   const response = await request<TemplateDetailPayload>(
     `${DIM3D_SCENE_TEMPLATE_API_PREFIX}/info/${encodeURIComponent(id)}`,
     {
@@ -215,16 +227,19 @@ export async function getDim3dSceneTemplateInfo(id: string, options?: Record<str
       headers: getDim3dHeaders(),
       passAuth: true,
       ...(options || {}),
+      // 指定版本与轻量详情参数共存，不能被调用方传入的参数覆盖。
+      ...(templateVersionNo === undefined ? {} : { params: { ...(options?.params as object), templateVersionNo } }),
     },
   )
   return normalizeTemplateDetail(response)
 }
 
 /** 按快照目录编号读取可应用的发布版本，沿用当前登录端鉴权。 */
-export function getDim3dSceneTemplateApplication(id: string) {
+export function getDim3dSceneTemplateApplication(id: string, templateVersionNo?: number) {
   return request<Dim3dSceneDetailResponse>(
     `${DIM3D_SCENE_TEMPLATE_API_PREFIX}/application/${encodeURIComponent(id)}`,
-    { method: 'GET', headers: getDim3dHeaders(), passAuth: true, suppressNotFoundNotification: true },
+    { method: 'GET', headers: getDim3dHeaders(), passAuth: true, suppressNotFoundNotification: true,
+      ...(templateVersionNo === undefined ? {} : { params: { templateVersionNo } }) },
   )
 }
 
@@ -264,12 +279,19 @@ export function changeDim3dSceneTemplateStatus(
   )
 }
 
+/** 同时兼容服务端枚举和字典编码，已规范的记录直接复用。 */
+const normalizePageRow = (row: Dim3dTemplatePageVo) => {
+  const type: string | undefined = row.templateType
+  return type === 'LIGHTING' || type === 'INDUSTRY' || type === 'EXHIBITION'
+    ? { ...row, templateType: DIM3D_TEMPLATE_TYPE[type] } : row
+}
+
 /**
  * 把代理层可能出现的 rows、records、list、items 统一为标准分页结果。
  * 仅兼容同一模板分页契约的字段别名，缺少列表字段时必须报错，不能把鉴权失败伪装为空列表。
  */
 const normalizeDim3dTemplatePage = (value: unknown): Dim3dTemplatePageResponse | undefined => {
-  if (Array.isArray(value)) return { total: value.length, rows: value as Dim3dTemplatePageVo[] }
+  if (Array.isArray(value)) return { total: value.length, rows: value.map(normalizePageRow) }
   if (!value || typeof value !== 'object') return undefined
 
   const candidate = value as {
@@ -288,7 +310,7 @@ const normalizeDim3dTemplatePage = (value: unknown): Dim3dTemplatePageResponse |
 
   return {
     total: typeof candidate.total === 'number' ? candidate.total : rows.length,
-    rows,
+    rows: rows.map(normalizePageRow),
     code: typeof candidate.code === 'number' ? candidate.code : undefined,
     msg: typeof candidate.msg === 'string' ? candidate.msg : undefined,
   }
@@ -381,7 +403,7 @@ function normalizeTemplateDetail(response: TemplateDetailPayload): Dim3dTemplate
   const detail = response.data
   let templateType = detail?.templateType
   // 编辑弹窗及分类请求共用字典类型编码，后端目录继续使用正式模板枚举。
-  if (templateType === 'INDUSTRY' || templateType === 'EXHIBITION') {
+  if (templateType === 'INDUSTRY' || templateType === 'EXHIBITION' || templateType === 'LIGHTING') {
     templateType = DIM3D_TEMPLATE_TYPE[templateType]
   }
   return {

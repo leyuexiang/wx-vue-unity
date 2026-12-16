@@ -82,7 +82,7 @@
 
         <div class="template-dialog__row">
           <!-- 下拉浮层保留在弹窗内，避免传送到 body 后被模态弹窗遮挡并拦截点击。 -->
-          <!-- 模板类型为两个固定产品枚举，编辑和另存模式共用同一必填下拉，不请求字典接口。 -->
+          <!-- 美术发布的光照模板仅可维护目录资料，不允许与普通模板互相转换。 -->
           <el-form-item
             prop="templateType"
             class="template-dialog__field template-dialog__field--half"
@@ -94,9 +94,9 @@
                 class="template-dialog__control"
                 popper-class="manage-dropdown-popper manage-select-popper"
                 placeholder="请选择类型"
-                :options="TEMPLATE_TYPE_OPTIONS"
+                :options="isLighting ? MANAGEMENT_TEMPLATE_TYPES : TEMPLATE_TYPE_OPTIONS"
                 :teleported="false"
-                :disabled="detailLoading || submitting"
+                :disabled="detailLoading || submitting || isLighting"
                 @change="handleTemplateTypeChange"
               />
             </div>
@@ -104,7 +104,7 @@
 
           <el-form-item prop="category" class="template-dialog__field template-dialog__field--half">
             <div class="template-dialog__field-content">
-              <label class="template-dialog__label"><i>*</i>模板分类：</label>
+              <label class="template-dialog__label"><i v-if="!isLighting">*</i>模板分类：</label>
               <el-select
                 v-model="ruleForm.category"
                 class="template-dialog__control"
@@ -220,7 +220,8 @@ import {
   type TemplateEditFormState,
   type TemplateEditRecord,
 } from './templateEditState'
-import { DEFAULT_TEMPLATE_TYPE, TEMPLATE_TYPE_OPTIONS } from './config'
+import { DEFAULT_TEMPLATE_TYPE, MANAGEMENT_TEMPLATE_TYPES, TEMPLATE_TYPE_OPTIONS } from './config'
+import { DIM3D_TEMPLATE_TYPE } from '@/servers/manual/dim3d/api/template'
 import { SCENE_CREATION_TYPE_OPTIONS } from '../../SceneManage/sceneType'
 import type { EditorDim3dSceneTemplateForm } from '@/integrations/scene/editorDim3dSceneTemplateService'
 
@@ -297,6 +298,7 @@ const createEmptyForm = (templateType?: Dim3dTemplateType): TemplateEditFormStat
   coverImageId: undefined,
 })
 const ruleForm = reactive<TemplateEditFormState>(createEmptyForm())
+const isLighting = computed(() => ruleForm.templateType === DIM3D_TEMPLATE_TYPE.LIGHTING)
 
 const rules = computed<FormRules<TemplateEditFormState>>(() => ({
   templateName: [
@@ -309,8 +311,8 @@ const rules = computed<FormRules<TemplateEditFormState>>(() => ({
   ],
   // 两种模式都必须明确选择固定模板类型，后续接口补齐字段时无需再次调整表单契约。
   templateType: [{ required: true, message: '请选择模板类型', trigger: 'change' }],
-  // 另存和编辑都必须提交模板分类；另存接口字段名为 category，不是 sceneCategory。
-  category: [{ required: true, message: '请选择模板分类', trigger: 'change' }],
+  // 光照分类为独立字典，允许尚未划分类别的美术发布记录。
+  category: [{ required: !isLighting.value, message: '请选择模板分类', trigger: 'change' }],
 }))
 
 /**

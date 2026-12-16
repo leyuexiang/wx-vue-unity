@@ -324,6 +324,11 @@ export const filterSceneFourPackageDocumentsForTemplate = (
   documents: SceneFourPackageDocuments,
   saveScope: Dim3dSceneTemplateSaveScope,
 ): SceneFourPackageDocuments => {
+  // 含三维域的普通快照不能继承美术母版身份，也不能丢弃光照后遗留孤立摆放键。
+  if (saveScope !== 'twoD' && (documents.dependencies.lightingTemplate != null ||
+      documents.threeD.objects.some(object => object.placementKey !== undefined))) {
+    throw new Error('光照场景仅可另存二维模板。包含三维内容的光照模板请从美术入口发布。')
+  }
   /** 植被始终属于三维包；即使保存全部域，也先转换为可跨场景复用的三维模板定义。 */
   const portableThreeD = createPortableTemplateThreeDPackage(documents.threeD)
   if (saveScope === 'all') {

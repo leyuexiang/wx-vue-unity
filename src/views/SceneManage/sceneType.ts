@@ -9,8 +9,8 @@ export type SceneTypeFilterValue = ProjectSceneType | 'all'
 
 export const DEFAULT_PROJECT_SCENE_TYPE: ProjectSceneType = 'CommScene'
 export const SCENE_TYPE_ALL: SceneTypeFilterValue = 'all'
-const DEFAULT_GIS_SCENE_LONGITUDE = 104.0668
-const DEFAULT_GIS_SCENE_LATITUDE = 30.5728
+/** 新建场景和模板地理锚点共享地图初始配置，高程采用绝对米值。 */
+export const DEFAULT_GIS_SCENE_ANCHOR = Object.freeze({ longitude: 104.0668, latitude: 30.5728, height: 0 })
 
 export const SCENE_TYPE_OPTIONS: Array<{ label: string; value: ProjectSceneType }> = [
   { label: '普通三维场景', value: 'CommScene' },
@@ -101,9 +101,9 @@ export const createDefaultProjectSceneConfigInfo = ({
         coordinateSystem: {
           kind: 'wgs84',
           terrainEnabled: false,
-          defaultLongitude: DEFAULT_GIS_SCENE_LONGITUDE,
-          defaultLatitude: DEFAULT_GIS_SCENE_LATITUDE,
-          defaultHeight: 0,
+          defaultLongitude: DEFAULT_GIS_SCENE_ANCHOR.longitude,
+          defaultLatitude: DEFAULT_GIS_SCENE_ANCHOR.latitude,
+          defaultHeight: DEFAULT_GIS_SCENE_ANCHOR.height,
         },
       }),
     )

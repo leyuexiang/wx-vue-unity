@@ -27,6 +27,31 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllEnvs())
 
+it.each(['WebGL', 'StandaloneWindows64'] as const)('按 %s 票据先加载光照，拒绝模型分块修订漂移', async platform => {
+  const header = { publicationId, sceneId: '8', revisionNo: 4 }
+  const light = { ...model, platform, kind: 'LIGHTING', resourceKey: 'scene-lighting/room', contentFormat: 'unity.lighting-manifest.v1' }
+  const car = { ...model, platform, resourceKey: 'model/car' }
+  const lightingTemplate = { templateSceneId: '701', templateVersionNo: 3, lightingResourceKey: light.resourceKey,
+    platformManifests: { [platform]: { lightmapsMode: 'NonDirectional', requiredCapabilities: ['baked-color'],
+      resources: [car, light] } } }
+  // 即便模型与光照资源提供同样的修订和摘要，也不能将模型格式的目录误当光照加载。
+  transport.mockResolvedValueOnce({ code: 200, data: { ...header, sceneJson: '{}' } })
+    .mockResolvedValueOnce({ code: 200, data: { ...header, threeDJson: '{}', lightingTemplate,
+      resources: [{ ...light, contentFormat: model.contentFormat }] } })
+    .mockResolvedValueOnce({ code: 200, data: { ...header, twoDJson: '{}' } })
+  await expect(loadFixedScenePublication(publicationId, ticket, undefined, undefined, platform)).rejects.toThrow('场景光照授权')
+  transport.mockResolvedValueOnce({ code: 200, data: { ...header, sceneJson: '{}' } })
+    .mockResolvedValueOnce({ code: 200, data: { ...header, threeDJson: '{}', lightingTemplate, resources: [light] } })
+    .mockResolvedValueOnce({ code: 200, data: { ...header, twoDJson: '{}' } })
+  const release = await loadFixedScenePublication(publicationId, ticket, undefined, undefined, platform)
+  expect(release.resources.catalog[light.resourceKey]).toMatchObject({ platform, revision: '2' })
+  transport.mockResolvedValueOnce({ code: 200, data: { publicationId, items: [emptyItem('100')],
+    resourceMetas: [{ ...car, revision: '3' }] } })
+  await expect(release.fragmentApi!.getDependencies(publicationId, ['100'])).rejects.toThrow('修订')
+  expect(Object.keys(release.resources.catalog)).toEqual([light.resourceKey])
+  release.dispose?.()
+})
+
 it('首屏只读取三包，实例依赖使用续期票据并保留同一资产的不同固定修订', async () => {
   const updated = { ...model, resourceKey: 'model-fixed-v3', revision: '3' }
   initialReplies()

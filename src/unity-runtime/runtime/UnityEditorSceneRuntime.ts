@@ -45,6 +45,8 @@ export interface UnityEditorSceneRuntimeOptions {
   /** 固定发布的资源授权按模型批次更新，票据始终绑定当前发布。 */
   publicationResources?: UnitySessionInitializePayload['publicationResources']
   publicationStreaming?: boolean
+  /** 编辑保存会推进修订，每次重载草稿均从宿主读取最新值。 */
+  getRevisionNo?: () => number | undefined
   getHost: () => ViewportHost | null
   /** 报告当前渲染提示，空字符串清除画布上的状态。 */
   onStatus: (message: string) => void
@@ -67,6 +69,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
   private focusSelectionVersion = 0
   private readonly programmaticUpdates = new Set<string>()
   private readonly missingModelAssetIds = new Set<string>()
+  private readonly fixedModelIds = new Map<string, string>()
   // 缺失模型的子节点也暂缓表现，逻辑记录继续留在完整草稿。
   private deferredDescendants = new Set<string>()
   // 分片读取只改变 Unity 表现快照，完整 SceneStore 和 Runtime 对象缓存继续保留全部节点。
@@ -549,7 +552,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
       const operation = this.operations.then(async () => {
         // 轮询响应可以晚于卸载。发布只更新仍驻留的表现，迟到值不得重新发起全场景载入。
         if (this.disposed || this.unity !== unity || this.sceneEpoch !== epoch || this.isDeferredInUnity(object)) return
-        await unity.updateObject(projectObjectForUnity(object), { runtimeOnly: true })
+        await unity.updateObject(this.projectCurrentObject(object), { runtimeOnly: true })
       })
       this.operations = operation.catch(() => undefined)
       await operation
@@ -560,7 +563,8 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     // 层级和同级顺序由完整快照提交，避免单对象更新留下旧父级。
     const representationChanged = previous !== undefined && (
       previous.type !== object.type || Boolean(previous.billboard) !== Boolean(object.billboard)
-      || (!object.billboard && getUnityModelAssetId(previous) !== getUnityModelAssetId(object))
+      || (!object.billboard && (getUnityModelAssetId(previous) !== getUnityModelAssetId(object) ||
+        previous.asset?.id !== object.asset?.id || previous.placementKey !== object.placementKey))
       || previous.parentInstanceId !== object.parentInstanceId || previous.order !== object.order
     )
     if (this.isDeferredInUnity(object) && !existedInUnity && !representationChanged) return
@@ -570,7 +574,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
       return
     }
     this.programmaticUpdates.add(object.id)
-    try { await this.unity.updateObject(projectObjectForUnity(object), options) }
+    try { await this.unity.updateObject(this.projectCurrentObject(object), options) }
     finally { this.programmaticUpdates.delete(object.id) }
   }
 
@@ -585,7 +589,8 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     if (!this.scene) throw new Error('Unity 场景尚未加载')
     const previous = this.projectedInstanceIds
     const projected = projectSceneForUnityLoadedInstances(this.scene, loadedInstanceIds,
-      this.capabilities.editing.firstPerson === true, this.capabilities.editing.billboard === true)
+      this.capabilities.editing.firstPerson === true, this.capabilities.editing.billboard === true,
+      this.projectionContext(this.unity))
     // 将父级链纳入驻留集合，避免父节点虽被投影却被交互层误判为未加载。
     const next = new Set(projected.objects.map((object) => object.instanceId))
     const operation = this.operations.then(async () => {
@@ -713,7 +718,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
       }
       this.programmaticUpdates.add(objectId)
       try {
-        await unity.updateObject(projectObjectForUnity(next), { runtimeOnly: true })
+        await unity.updateObject(this.projectCurrentObject(next), { runtimeOnly: true })
         return true
       } catch (error) {
         // 引擎拒绝显隐时还原 Runtime 快照，避免后续动作读到未生效的可见状态。
@@ -866,6 +871,15 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
       (object.type === 'model' && this.missingModelAssetIds.has(getUnityModelAssetId(object)))
   }
 
+  private projectCurrentObject(object: SceneObject) {
+    const fixedId = object.type === 'model' && object.asset ? this.fixedModelIds.get(object.asset.id) : undefined
+    return projectObjectForUnity(object, this.scene?.id, fixedId)
+  }
+
+  private projectionContext(unity: JsonRpcUnityCloudRuntime) {
+    return { platform: unity.platform, revisionNo: this.options.getRevisionNo?.(), preview: !!this.options.publicationResources }
+  }
+
   private async loadUnityDraft(scene: SceneDefinition, useCurrentEffects = true): Promise<void> {
     if (!this.unity) throw new Error('Unity 运行时尚未连接')
     const unity = this.unity
@@ -884,8 +898,8 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     const supportsFirstPerson = this.capabilities.editing.firstPerson === true
     const supportsBillboard = this.capabilities.editing.billboard === true
     const draft = this.projectedInstanceIds === null
-      ? projectSceneForUnity(projectionScene, supportsFirstPerson, supportsBillboard)
-      : projectSceneForUnityLoadedInstances(projectionScene, this.projectedInstanceIds, supportsFirstPerson, supportsBillboard)
+      ? projectSceneForUnity(projectionScene, supportsFirstPerson, supportsBillboard, this.projectionContext(unity))
+      : projectSceneForUnityLoadedInstances(projectionScene, this.projectedInstanceIds, supportsFirstPerson, supportsBillboard, this.projectionContext(unity))
     const camera = this.withDefaultCameraAntialiasing(draft.camera ?? {})
     const childrenByParent = new Map<string, string[]>()
     for (const object of draft.objects) {
@@ -929,6 +943,10 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
         if (this.options.publicationStreaming) {
           await unity.loadScene(snapshot, { publicationStreaming: true })
         } else await unity.loadScene(snapshot)
+        this.fixedModelIds.clear()
+        for (const entry of resources) {
+          if (entry.kind === 'unity-model' && entry.revision) this.fixedModelIds.set(entry.resourceKey, entry.assetId)
+        }
         await this.syncThreeMap(projectionScene.objects, true)
         this.deferredDescendants = descendants
         this.appliedCameraConfig = JSON.stringify(camera)
@@ -937,7 +955,8 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
       catch (error) {
         const match = error instanceof Error ? /^(?:当前美术版本不存在资源键|当前资源不可用)[:：]\s*(\S+)\s*$/u.exec(error.message) : null
         const missing = match ? resources.find((resource) => resource.assetId === match[1] || `model/${resource.assetId}` === match[1]) : undefined
-        if (!missing) throw error
+        // 固定资源失败必须中止，不能把缺失的烘焙依赖当作普通资源跳过。
+        if (!missing || missing.revision) throw error
         this.missingModelAssetIds.add(missing.assetId)
         this.options.onStatus(`模型资源 ${missing.assetId} 当前不可用，正在加载其余场景`)
       }
@@ -1140,6 +1159,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     this.unity = null
     this.transport = null
     this.missingModelAssetIds.clear()
+    this.fixedModelIds.clear()
     this.deferredDescendants.clear()
     this.projectedInstanceIds = null
     this.objectInteractionListeners.clear()

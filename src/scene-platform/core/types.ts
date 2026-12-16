@@ -533,6 +533,8 @@ export interface BillboardConfig {
  * - 对象在运行时内的引擎实例映射由 Runtime Adapter 自行维护。
  */
 export interface SceneObject {
+  /** 烘焙模板中的原始摆放身份。只随原模型保存与撤销恢复，复制模型不能复用。 */
+  placementKey?: string
   /** 领域对象唯一标识，后续用于 Store、命令、Runtime 映射和保存恢复 */
   id: string
   /** 展示名称，用于对象树、属性面板和调试日志 */

@@ -1,9 +1,11 @@
+import { readLightingTemplate, type LightingPlatform } from '@/scene-core/model/lightingTemplate'
 import request from '@/request'
 import type { UnitySessionInitializePayload } from '@/unity-runtime/protocol/types'
 import type { SceneRuntimeFragmentLoaderApi } from './sceneRuntimeFragmentLoader'
 
 export type FixedPublicationResources = NonNullable<UnitySessionInitializePayload['publicationResources']>
 export type FixedPublication = {
+  platform?: LightingPlatform
   sceneId: string
   revisionNo: number
   sceneJson: string
@@ -20,6 +22,9 @@ export const FIXED_PUBLICATION_DEPENDENCY_BATCH_SIZE = 128
 
 type PublicationPackage = 'sceneJson' | 'threeDJson' | 'twoDJson'
 type PublishedPackage = Pick<FixedPublication, 'sceneId' | 'revisionNo'> & {
+  /** 光照预览首包附带票据平台的清单和场景级光照目录，模型按实例批次补齐。 */
+  lightingTemplate?: unknown
+  resources?: PublicationResourceMeta[]
   publicationId: string
 } & Partial<Pick<FixedPublication, PublicationPackage>>
 type FixedModelMeta = FixedPublicationResources['catalog'][string]
@@ -56,6 +61,7 @@ export async function loadFixedScenePublication(
   ticket: string,
   closeSignal?: AbortSignal,
   onTicketRejected?: () => void,
+  platform: LightingPlatform = 'WebGL',
 ): Promise<FixedPublication> {
   if (!/^PUB-[1-9]\d{0,18}$/.test(publicationId) || !/^[A-Za-z0-9_-]{40,256}$/.test(ticket)) {
     throw new Error('发布编号或访问票据格式无效')
@@ -128,6 +134,27 @@ export async function loadFixedScenePublication(
       typeof sceneJson !== 'string' || typeof threeDJson !== 'string' || typeof twoDJson !== 'string') {
       throw new Error('固定发布的三个基础包不是同一场景修订')
     }
+    const lighting = readLightingTemplate(three.lightingTemplate, platform)
+    const frozen = new Map(lighting?.platformManifests[platform]?.resources.map(item => [item.resourceKey, item]))
+    // 首包和后续分块必须使用同一份固定清单，不能让相同资源键覆盖不同平台或修订。
+    const checkFixed = (meta: PublicationResourceMeta) => {
+      const expected = frozen.get(meta.resourceKey)
+      if (meta.platform !== platform || (expected && (expected.assetId !== meta.assetId ||
+          expected.revision !== meta.revision || expected.contentHash !== meta.contentHash ||
+          expected.manifestSha256 !== meta.manifestSha256))) throw new Error('固定发布资源平台或修订不一致')
+    }
+    if (lighting) {
+      const meta = three.resources?.[0]
+      if (three.resources?.length !== 1 || !meta || meta.kind !== 'LIGHTING' ||
+          meta.contentFormat !== 'unity.lighting-manifest.v1' ||
+          meta.resourceKey !== lighting.lightingResourceKey || meta.resourceId !== meta.assetId ||
+          !meta.appCompatibility || !meta.manifestPath) throw new Error('固定发布缺少场景光照授权')
+      checkFixed(meta)
+      const fixed = frozen.get(meta.resourceKey)!
+      records[meta.resourceKey] = { resourceId: fixed.assetId, revision: fixed.revision,
+        contentHash: fixed.contentHash, manifestSha256: fixed.manifestSha256, platform,
+        contentFormat: meta.contentFormat, appCompatibility: meta.appCompatibility, manifestPath: meta.manifestPath }
+    }
     const fragment = (fragmentType: string, contentJson: string) => ({
       code: 200, data: { publicationId, fragmentType, fragmentKey: `${publicationId}:${fragmentType}`, contentJson },
     })
@@ -182,6 +209,7 @@ export async function loadFixedScenePublication(
             throw new Error('固定发布实例的资源元数据无效')
           }
           resourceKeys.add(meta.resourceKey)
+          if (meta.resourceKey === lighting?.lightingResourceKey) throw new Error('模型分块不能覆盖场景光照')
           if (meta.kind === 'image' && isSafeSignedResourceUrl(meta.url)) {
             images.push({ assetId: meta.assetId, kind: 'image', url: meta.url })
           } else if (
@@ -192,6 +220,7 @@ export async function loadFixedScenePublication(
             typeof meta.appCompatibility === 'string' && typeof meta.manifestPath === 'string'
           ) {
             const { resourceId, revision, contentHash, manifestSha256, contentFormat, platform, appCompatibility, manifestPath } = meta
+            checkFixed(meta)
             catalog.set(meta.resourceKey, { resourceId, revision, contentHash, manifestSha256, contentFormat, platform, appCompatibility, manifestPath })
           } else throw new Error('固定发布实例的资源加载信息缺失')
         }
@@ -201,7 +230,9 @@ export async function loadFixedScenePublication(
         return { code: 200, data: fragments, resourceMetas: images }
       },
     }
-    return { sceneId, revisionNo, sceneJson, threeDJson, twoDJson, resources, fragmentApi, dispose: () => pendingRequests.abort() }
+    return { sceneId, revisionNo, sceneJson, threeDJson, twoDJson, resources, fragmentApi, platform,
+      ...(lighting ? { dependenciesJson: JSON.stringify({ lightingTemplate: lighting }) } : {}),
+      dispose: () => pendingRequests.abort() }
   } catch (error) {
     pendingRequests.abort()
     throw error

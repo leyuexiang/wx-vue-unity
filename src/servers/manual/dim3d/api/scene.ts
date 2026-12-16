@@ -204,6 +204,10 @@ export interface Dim3dSceneSnapshotTemplateResponse {
 
 /** 从快照模板创建独立场景的请求；模板场景编号和请求编号均按字符串传输。 */
 export interface Dim3dSceneFromTemplateBody {
+  /** 光照模板固定目录已发布版本，地理场景额外提供绝对高程和朝向。 */
+  templateVersionNo?: number
+  geoAnchor?: import('@/scene-core/model/lightingTemplate').LightingGeoAnchor
+  headingDegrees?: import('@/scene-core/model/lightingTemplate').LightingHeading
   templateSceneId: string
   requestId: string
   name: string
@@ -214,8 +218,11 @@ export interface Dim3dSceneFromTemplateBody {
 }
 
 export interface Dim3dSceneFromTemplateResult {
-  sceneId?: string
-  templateSceneId?: string
+  /** 服务端实际实例化的版本，避免升级期间误用新版本。 */
+  templateVersionNo?: number
+  /** 现行服务以字符串返回完整编号；兼容旧回执中的短数字编号。 */
+  sceneId?: string | number
+  templateSceneId?: string | number
   sceneKind?: 'INSTANCE'
   sceneType?: 'local3d' | 'gis'
   revisionId?: string

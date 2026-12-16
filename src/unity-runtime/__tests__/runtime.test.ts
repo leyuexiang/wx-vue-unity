@@ -17,6 +17,7 @@ const capabilities: UnityRuntimeCapabilities = {
 type EventListener = (event: UnityEventEnvelope<unknown>) => void
 
 type TransportOptions = {
+  platform?: 'WebGL' | 'StandaloneWindows64'
   capabilities?: UnityRuntimeCapabilities
   responseProtocolVersion?: number
   responseRequestId?: string
@@ -35,6 +36,7 @@ const createTransport = (options: TransportOptions = {}) => {
     payload: method === 'editor.v1.session.initialize'
       ? {
           protocolVersion: UNITY_EDITOR_PROTOCOL_VERSION,
+          platform: options.platform,
           capabilities: options.capabilities ?? capabilities,
         }
       : {},
@@ -79,6 +81,103 @@ const createEvent = (
 }
 
 describe('JsonRpcUnityCloudRuntime', () => {
+  const plugin = { pluginVersion: 1, lightmapsModes: ['NonDirectional'], supportedCapabilities: ['baked-color'] }
+  const template = { templateSceneId: '701', templateVersionNo: 1, lightingResourceKey: 'scene-lighting/gallery',
+    platform: 'WebGL' as const, lightmapsMode: 'NonDirectional' as const, requiredCapabilities: ['baked-color'] }
+
+  it.each([
+    { platform: undefined, lighting: plugin, reason: '未知平台' },
+    { platform: 'StandaloneWindows64' as const, lighting: plugin, reason: 'StandaloneWindows64' },
+    { platform: 'WebGL' as const, lighting: undefined, reason: '未提供' },
+    { platform: 'WebGL' as const, lighting: { ...plugin, pluginVersion: 2 }, reason: '版本不兼容' },
+    { platform: 'WebGL' as const, lighting: { ...plugin, lightmapsModes: [] }, reason: 'NonDirectional' },
+    { platform: 'WebGL' as const, lighting: { ...plugin, supportedCapabilities: [] }, reason: 'baked-color' },
+  ])('握手失败时在发送光照草稿前拒绝，普通场景仍可加载 $reason', async ({ platform, lighting, reason }) => {
+    const { transport, request } = createTransport({ platform, capabilities: { ...capabilities, lighting } })
+    const runtime = new JsonRpcUnityCloudRuntime(transport)
+    await runtime.connect()
+    await expect(runtime.loadScene({ ...createEmptyScene('301'), lightingTemplate: template })).rejects.toThrow(reason)
+    expect(request).toHaveBeenCalledTimes(1)
+    await runtime.loadScene(createEmptyScene('302'))
+    expect(request).toHaveBeenCalledTimes(2)
+    await runtime.disconnect()
+  })
+
+  it.each([{ geoHeadingDegrees: undefined }, { geoHeadingDegrees: [0] }, { geoHeadingDegrees: [0, 90] }])('按地理转向握手限制 90° 草稿 %j', async ({ geoHeadingDegrees }) => {
+    const { transport, request } = createTransport({ platform: 'WebGL', capabilities: {
+      ...capabilities, sceneTypes: ['local3d', 'gis'], lighting: { ...plugin, geoHeadingDegrees: [0, 90],
+        supportedProfiles: geoHeadingDegrees && [{ ...template, local: true, geoHeadingDegrees }] },
+    } })
+    const runtime = new JsonRpcUnityCloudRuntime(transport)
+    await runtime.connect()
+    const loading = runtime.loadScene({ ...createEmptyScene('301'), type: 'gis', revisionNo: 1,
+      lightingTemplate: { ...template, geoAnchor: { longitude: 104, latitude: 30, height: 10 }, headingDegrees: 90 } })
+    if (geoHeadingDegrees?.includes(90)) await loading
+    else await expect(loading).rejects.toThrow('90°')
+    expect(request).toHaveBeenCalledTimes(geoHeadingDegrees?.includes(90) ? 2 : 1)
+    await runtime.disconnect()
+  })
+
+  it.each([['directional'], ['shadow-mask'], ['light-probes'], ['reflection-probes'],
+    ['directional', 'shadow-mask', 'light-probes', 'reflection-probes']].map(keys => ({ keys })))(
+    '扩展能力 $keys 只按单条完整组合和角度加载，不拼接其他条目', async ({ keys }) => {
+      const lightmapsMode = keys.includes('directional') ? 'CombinedDirectional' as const : 'NonDirectional' as const
+      const requiredCapabilities = ['baked-color', ...keys]
+      const profile = { lightmapsMode, requiredCapabilities, local: true, geoHeadingDegrees: [0] }
+      const { transport, request } = createTransport({ platform: 'WebGL', capabilities: {
+        ...capabilities, sceneTypes: ['local3d', 'gis'], lighting: { ...plugin, lightmapsModes: [lightmapsMode],
+          supportedCapabilities: requiredCapabilities, geoHeadingDegrees: [0, 90],
+          supportedProfiles: [profile, { ...template, local: true, geoHeadingDegrees: [0, 90] }] },
+      } })
+      const runtime = new JsonRpcUnityCloudRuntime(transport)
+      await runtime.connect()
+      const lightingTemplate = { ...template, lightmapsMode, requiredCapabilities }
+      await runtime.loadScene({ ...createEmptyScene('301'), revisionNo: 1, lightingTemplate })
+      const loadGeo = (headingDegrees: 0 | 90) => runtime.loadScene({ ...createEmptyScene('302'), type: 'gis', revisionNo: 1,
+        lightingTemplate: { ...lightingTemplate, geoAnchor: { longitude: 104, latitude: 30, height: 10 }, headingDegrees } })
+      await loadGeo(0)
+      await expect(loadGeo(90)).rejects.toThrow('90°')
+      expect(request).toHaveBeenCalledTimes(3)
+      await runtime.disconnect()
+    })
+
+  it.each([
+    { angles: undefined, local: true, allowed: false },
+    { angles: [0], local: false, allowed: false },
+    { angles: [0, 90], local: true, allowed: true },
+    { angles: [0, 90, 180], local: true, allowed: false },
+  ])('扩展光照仅在精确声明的范围内可用 $angles', async ({ angles, local, allowed }) => {
+    const requiredCapabilities = ['baked-color', 'reflection-probes']
+    const lightingTemplate = { ...template, requiredCapabilities }
+    const { transport, request } = createTransport({ platform: 'WebGL', capabilities: {
+      ...capabilities, sceneTypes: ['local3d', 'gis'], lighting: { ...plugin,
+        supportedCapabilities: requiredCapabilities, geoHeadingDegrees: [0, 90],
+        supportedProfiles: angles && [{ ...lightingTemplate, local, geoHeadingDegrees: angles }] },
+    } })
+    const runtime = new JsonRpcUnityCloudRuntime(transport)
+    await runtime.connect()
+    const localLoad = runtime.loadScene({ ...createEmptyScene('301'), revisionNo: 1, lightingTemplate })
+    if (allowed) await localLoad
+    else await expect(localLoad).rejects.toThrow('本地光照')
+    const geoLoad = runtime.loadScene({ ...createEmptyScene('302'), type: 'gis', revisionNo: 1,
+      lightingTemplate: { ...lightingTemplate, geoAnchor: { longitude: 104, latitude: 30, height: 10 }, headingDegrees: 90 } })
+    if (allowed) await geoLoad
+    else await expect(geoLoad).rejects.toThrow('90°')
+    expect(request).toHaveBeenCalledTimes(allowed ? 3 : 1)
+    await runtime.disconnect()
+  })
+
+  it('已验证光照能力与平台后将场景修订和光照身份发送到引擎', async () => {
+    const { transport, request } = createTransport({ platform: 'WebGL', capabilities: { ...capabilities, lighting: plugin } })
+    const runtime = new JsonRpcUnityCloudRuntime(transport)
+    await runtime.connect()
+    await runtime.loadScene({ ...createEmptyScene('301'), revisionNo: 3, lightingTemplate: template })
+    expect(request).toHaveBeenLastCalledWith('editor.v1.scene.loadDraft', expect.objectContaining({
+      payload: expect.objectContaining({ sceneId: '301', revisionNo: 3, lightingTemplate: template }),
+    }))
+    await runtime.disconnect()
+  })
+
   it('includes native vegetation in snapshots and explicitly clears it in later scenes', async () => {
     const { transport, request } = createTransport({ capabilities: { ...capabilities, features: { 'vegetation.instanced': true } } })
     const runtime = new JsonRpcUnityCloudRuntime(transport)

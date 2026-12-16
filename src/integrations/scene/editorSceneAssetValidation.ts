@@ -77,7 +77,10 @@ const validateObjectAsset = (
   // 托管模型只有稳定编号和内部定位符；实际可读性由Unity资源服务鉴权加载确认。
   if (object.type === 'model' && asset?.kind === 'unity-model') {
     const resourceId = String(asset.metadata?.assetId ?? asset.id)
-    if (/^[1-9]\d{0,18}$/.test(resourceId) && asset.url === `unity-resource://${resourceId}`) return
+    // 冻结模型必须精确命中自身修订的内部定位符，禁止把远程下载地址写入草稿。
+    if (/^[1-9]\d{0,18}$/.test(resourceId) && (asset.url === `unity-resource://${resourceId}` ||
+      (asset.version && /^[1-9]\d{0,18}$/.test(asset.version) &&
+       asset.url === `unity-resource://${resourceId}/revisions/${asset.version}`))) return
     pushIssue(issues, { scope: 'object', targetId: object.id, targetName, resourceKind })
     return
   }

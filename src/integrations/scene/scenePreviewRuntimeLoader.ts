@@ -511,6 +511,13 @@ export const createScenePreviewRuntimeLoader = (
   let runtime: SceneRuntime | null = null
   const fixed = options.fixedPublication
   const pagedFixed = fixed?.fragmentApi
+  // 四条组装路径共用相同版本和平台。分块只补增量资源，不得用局部依赖替换首屏光照。
+  const fixedDependencies = fixed?.dependenciesJson ? { dependenciesJson: fixed.dependenciesJson } : {}
+  const fixedOptions = {
+    publicationPlatform: fixed?.platform,
+    allowUnresolvedPublicationModels: Boolean(pagedFixed),
+    allowUnresolvedVegetationAssets: Boolean(pagedFixed),
+  }
   const sceneId = fixed?.sceneId || options.sceneId
   let publicationStore: SceneStore | undefined
   let objectBehaviorRuntime: EditorSceneObjectBehaviorRuntime | undefined
@@ -659,7 +666,7 @@ export const createScenePreviewRuntimeLoader = (
           options: {
             sceneId: sceneId || undefined,
             resolvedAssetUrls: runtimeResolvedAssetUrls,
-            allowUnresolvedPublicationModels: Boolean(pagedFixed),
+            ...fixedOptions,
           },
         }),
       }
@@ -699,6 +706,7 @@ export const createScenePreviewRuntimeLoader = (
           content: {
             sceneJson: fixedAssemblyInput.scene,
             threeDJson: fixedAssemblyInput.threeD,
+            ...fixedDependencies,
             twoDJson: {
               ...fixedAssemblyInput.twoD,
               components: ids.flatMap((id) => {
@@ -715,8 +723,7 @@ export const createScenePreviewRuntimeLoader = (
       options: {
         sceneId: sceneId || undefined,
         resolvedAssetUrls: runtimeResolvedAssetUrls,
-        allowUnresolvedPublicationModels: Boolean(pagedFixed),
-        allowUnresolvedVegetationAssets: Boolean(pagedFixed),
+        ...fixedOptions,
       },
     })
     const objectsById = new Map(assembledScene.objects.map((object) => [object.id, object]))
@@ -923,7 +930,7 @@ export const createScenePreviewRuntimeLoader = (
           publicationId: fixed.resources.publicationId,
           content: { sceneJson, threeDJson, twoDJson, dependenciesJson },
         }),
-        options: { sceneId },
+        options: { sceneId, ...fixedOptions },
       })
       result = { scene, loadedBy: 'scene-definition' }
     } else if (pagedFixed || options.publicationId?.trim()) {
@@ -970,6 +977,8 @@ export const createScenePreviewRuntimeLoader = (
           content: {
             sceneJson: initial.sceneBasic.content,
             threeDJson: publishedThreeDContent,
+            // 场景光照首屏即加载，不能等待任一实例触发分块请求。
+            ...fixedDependencies,
             twoDJson: initial.twoD.content,
           },
         }),
@@ -992,8 +1001,7 @@ export const createScenePreviewRuntimeLoader = (
         options: {
           sceneId: sceneId || undefined,
           resolvedAssetUrls: runtimeResolvedAssetUrls,
-          allowUnresolvedPublicationModels: Boolean(pagedFixed),
-          allowUnresolvedVegetationAssets: Boolean(pagedFixed),
+          ...fixedOptions,
         },
       })
       runtimeFragments = initialAssembly

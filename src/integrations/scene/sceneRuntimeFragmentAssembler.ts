@@ -1,3 +1,4 @@
+import { readLightingTemplate } from '@/scene-core/model/lightingTemplate'
 import {
   createDefaultSceneCoordinateSystem,
   cloneScenePackageJsonValue,
@@ -55,6 +56,8 @@ export interface AssembleSceneDefinitionOptions {
   allowUnresolvedVegetationAssets?: boolean
   /** 固定发布首屏仅由模型引用键建立壳对象，真实资产编号和资源授权在对象激活时补齐。 */
   allowUnresolvedPublicationModels?: boolean
+  /** 固定发布票据绑定的平台，与编辑态双平台清单隔离。 */
+  publicationPlatform?: import('@/scene-core/model/lightingTemplate').LightingPlatform
 }
 
 export interface SceneRuntimeFragmentAssemblyInput {
@@ -639,6 +642,8 @@ const toSceneObject = (
   const id = getString(target.instanceId) ?? getString(target.id)
   const type = normalizeTargetType(target.targetType ?? target.componentType ?? target.type)
   if (!id || !type) return undefined
+  // 摆放身份固定在模型顶层，不能从模型资源编号、实例编号或旧元数据猜测。
+  const placementKey = type === 'model' ? getString(target.placementKey) : undefined
   const content = getContentRecord(target.contentJson)
   const resourceKeys = getArray(target.resourceRefKeys ?? target.resourceKeys)
     .map(getString)
@@ -714,6 +719,7 @@ const toSceneObject = (
   return {
     id,
     name: getString(target.name) ?? id,
+    ...(placementKey ? { placementKey } : {}),
     type,
     visible: getBoolean(
       target.visible ?? target.initialOwnVisible ?? target.initialEffectiveVisible,
@@ -1186,6 +1192,8 @@ const getDependencyStableKey = (
 /** 资源按 resourceKey 聚合，同时合并所有合法拥有者，避免多分片导致资源条目重复。 */
 const mergeResourceRecords = (records: readonly JsonRecord[]): JsonRecord[] => {
   const byResourceKey = new Map<string, JsonRecord>()
+  // 同一资源跨分片时仅首次合并扫描原有拥有者，后续只读取新增分片。
+  const mergedOwners = new Map<string, Map<string, JsonRecord>>()
   for (const record of records) {
     const resourceKey =
       getString(record.resourceKey) ?? getString(record.assetId) ?? getString(record.id)
@@ -1195,8 +1203,13 @@ const mergeResourceRecords = (records: readonly JsonRecord[]): JsonRecord[] => {
       byResourceKey.set(resourceKey, { ...record, resourceKey })
       continue
     }
-    const owners = new Map<string, JsonRecord>()
-    for (const ownerValue of [...getArray(previous.owners), ...getArray(record.owners)]) {
+    let owners = mergedOwners.get(resourceKey)
+    const incoming = owners ? getArray(record.owners) : [...getArray(previous.owners), ...getArray(record.owners)]
+    if (!owners) {
+      owners = new Map()
+      mergedOwners.set(resourceKey, owners)
+    }
+    for (const ownerValue of incoming) {
       const owner = getRecord(ownerValue)
       const domain = getString(owner?.domain)
       const ownerType = getString(owner?.ownerType)
@@ -1204,13 +1217,9 @@ const mergeResourceRecords = (records: readonly JsonRecord[]): JsonRecord[] => {
       if (owner && domain && ownerType && ownerId)
         owners.set(`${domain}:${ownerType}:${ownerId}`, owner)
     }
-    byResourceKey.set(resourceKey, {
-      ...previous,
-      ...record,
-      resourceKey,
-      owners: Array.from(owners.values()),
-    })
+    Object.assign(previous, record, { resourceKey })
   }
+  for (const [key, owners] of mergedOwners) byResourceKey.get(key)!.owners = Array.from(owners.values())
   return Array.from(byResourceKey.values())
 }
 
@@ -1583,18 +1592,17 @@ export const assembleSceneDefinitionFromRuntimeFragments = (
     getString(manifestContent.name) ??
     '未命名场景'
 
-  const assetRecords = [
-    ...getArray(dependencySeed.resources)
-      .map((item) => getRecord(item))
-      .filter((item): item is JsonRecord => item !== undefined),
-    ...collectFragmentRecords(input.assetFragments, '$.assetFragments'),
-  ]
+  // 主包资源已在 mergeDependencies 中登记，避免重复合并整组模型及拥有者。
+  const assetRecords = collectFragmentRecords(input.assetFragments, '$.assetFragments')
   /**
    * 实例依赖现在是资源描述的正式来源，必须先合并全部依赖再创建资源索引。
    * 该索引同时供三维对象、GIS 图层和二维组件使用，避免只给二维补资源而三维模型仍为空地址。
    */
   const dependencyFragments = collectDependencyFragmentRecords(input.behaviorFragments)
   const dependencyRecords = mergeDependencies(dependencySeed, dependencyFragments, assetRecords)
+  // 固定发布只接收票据平台清单，编辑态持有双平台，持久化资源编号以网页平台为准。
+  const lighting = readLightingTemplate(formalDependencySeed?.lightingTemplate, input.options?.publicationPlatform)
+  if (lighting) dependencyRecords.lightingTemplate = lighting
   const resourceIndex = createResourceIndex(
     dependencyRecords.resources
       .map((item) => getRecord(item))
@@ -1612,6 +1620,19 @@ export const assembleSceneDefinitionFromRuntimeFragments = (
     ...collectContentRecords(getArray(manifestContent.instances)),
     ...collectFragmentRecords(input.threeDFragments, '$.threeDFragments'),
   ])
+  // 使用固定修订定位符替换当前版本定位符，光照不作为实例资产。
+  for (const resource of lighting?.platformManifests[input.options?.publicationPlatform ?? 'WebGL']?.resources ?? []) {
+    if (resource.resourceKey === lighting?.lightingResourceKey) continue
+    const asset = resourceIndex.get(resource.resourceKey)
+    if (asset && (asset.kind !== 'unity-model' || String(asset.metadata?.assetId ?? asset.id) !== resource.assetId)) {
+      throw new Error('模型依赖与光照模板的固定资源不一致')
+    }
+    if (asset) {
+      asset.url = `unity-resource://${resource.assetId}/revisions/${resource.revision}`
+      asset.version = resource.revision
+      asset.hash = resource.contentHash
+    }
+  }
   const objects = targetRecords
     .map((target) =>
       toSceneObject(target, sceneType, resourceIndex, input.options?.resolvedAssetUrls, input.options?.allowUnresolvedPublicationModels),

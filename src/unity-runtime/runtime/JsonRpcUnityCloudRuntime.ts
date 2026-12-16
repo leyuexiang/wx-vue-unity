@@ -1,3 +1,4 @@
+import { validLightingProfile, validLightingRequirements, sameLightingRequirements } from '@/scene-core/model/lightingTemplate'
 import { WeatherSyncQueue } from './WeatherSyncQueue'
 import type { VegetationSystemDefinition } from '@/scene-platform/core/types'
 import type { CameraPath, GeoCameraPathWaypoint } from '@/scene-platform'
@@ -35,6 +36,8 @@ export type UnityCameraAction =
   | { action: 'visit'; waypoint: GeoCameraPathWaypoint }
 
 export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
+  /** 只使用当次握手结果，禁止按浏览器环境猜测远端构建平台。 */
+  platform?: UnitySessionInitializeResponse['platform']
   /** 预览加载允许被后续清空或新模型取消，沿用当前场景的会话及代次校验。 */
   async controlModelPreview(action: UnityModelPreviewAction): Promise<void> {
     if (!this.capabilities?.features['model.preview']) throw new Error('当前网页播放器需要更新后才能预览模型')
@@ -152,6 +155,7 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
         throw new Error('当前 Unity 播放器不支持固定发布模型，请更新播放器')
       }
       this.capabilities = response.payload.capabilities
+      this.platform = response.payload.platform
       const transportWithSnapshot = this.transport as UnityTransport & { markRuntimeReady?: () => void }
       transportWithSnapshot.markRuntimeReady?.()
     } catch (error) {
@@ -198,6 +202,7 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
     if (this.sceneId) { try { await this.clearScene() } catch { /* Transport may already be closed. */ } }
     this.unsubscribeEvents.splice(0).forEach((unsubscribe) => unsubscribe())
     this.capabilities = null
+    this.platform = undefined
     if (!options.keepTransport) await this.transport.disconnect()
   }
 
@@ -207,6 +212,37 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
     return this.schedule(async () => { try { await this.loadSceneCore(scene, queuedRevision, options) } finally { if (this.capabilities?.features['weather.enviro3']) this.weather.resume() } })
   }
   private async loadSceneCore(scene: SceneDefinition, queuedRevision: number, options?: { publicationStreaming?: true }): Promise<void> {
+    // 必须在切换场景代次、天气和发送草稿之前校验，避免旧端忽略光照后显示错误画面。
+    const lighting = scene.lightingTemplate
+    if (lighting) {
+      const platform = this.platform
+      if (!platform || platform !== lighting.platform) {
+        throw new Error(`光照模板要求平台 ${lighting.platform}，播放器返回 ${platform || '未知平台'}，已停止加载`)
+      }
+      const capability = this.capabilities?.lighting
+      if (capability?.pluginVersion !== 1) {
+        throw new Error(`${platform} 播放器光照插件版本不兼容（${capability?.pluginVersion ?? '未提供'}），需要版本 1`)
+      }
+      if (!Array.isArray(capability.lightmapsModes) || !capability.lightmapsModes.includes(lighting.lightmapsMode)) {
+        throw new Error(`${platform} 播放器不支持光照模式 ${lighting.lightmapsMode}`)
+      }
+      if (!validLightingRequirements(lighting)) throw new Error('光照模式与能力组合无效')
+      const missing = lighting.requiredCapabilities.find(key =>
+        !Array.isArray(capability.supportedCapabilities) || !capability.supportedCapabilities.includes(key))
+      if (missing) throw new Error(`${platform} 播放器缺少光照能力 ${missing}`)
+      const profiles = capability.supportedProfiles
+      const geo = scene.type === 'gis'
+      const supported = profiles === undefined
+        ? !geo && lighting.requiredCapabilities.length === 1
+        : Array.isArray(profiles) && profiles.some(profile =>
+          validLightingProfile(profile) && sameLightingRequirements(profile, lighting) &&
+          (geo ? !!lighting.geoAnchor && lighting.headingDegrees !== undefined &&
+            profile.geoHeadingDegrees.includes(lighting.headingDegrees) : profile.local))
+      if (!supported) {
+        const scope = geo ? `地理光照朝向 ${lighting.headingDegrees ?? '未知'}°` : '本地光照'
+        throw new Error(`${platform} 播放器未验证${scope}与能力组合 ${lighting.requiredCapabilities.join('、')}，已停止加载`)
+      }
+    }
     if (this.capabilities?.features['scene.loadDraft'] === false) throw new Error('当前 Unity 播放器尚未支持网页场景对象加载，请更新播放器')
     if (this.capabilities && !this.capabilities.sceneTypes.includes(scene.type)) {
       throw new Error(`当前 Unity 播放器不支持 ${scene.type} 场景，请更新对应端的播放器`)
@@ -225,6 +261,7 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
       sceneType: scene.type,
       objects: scene.objects,
       resources: scene.resources,
+      ...(scene.lightingTemplate ? { lightingTemplate: scene.lightingTemplate } : {}),
       ...(options?.publicationStreaming ? { publicationStreaming: true } : {}),
       ...(this.capabilities?.features['vegetation.instanced']
         ? { vegetation: (scene.settings.vegetation as VegetationSystemDefinition | null) ?? null } : {}),

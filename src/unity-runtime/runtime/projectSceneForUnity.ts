@@ -1,3 +1,4 @@
+import { getSceneLighting, type LightingPlatform } from '@/scene-core/model/lightingTemplate'
 import { buildSceneNodeIndex } from '@/scene-platform/core/sceneNodeIndex'
 import { getRuntimeEnviroWeatherConfig } from '@/integrations/scene/editorSceneWeatherAdapter'
 import { getUnityCameraConfig } from './editorCameraConfig'
@@ -77,27 +78,41 @@ const resolveGeoQuaternion = (transform: Extract<EditorObject['transform'], { ki
 }
 
 export const fromUnityTransform = (value: UnityTransform, previous?: EditorObject['transform']): EditorObject['transform'] => {
-  const [x, y, z, w] = value.rotation.value
+  // 引擎单精度四元数经过传输可能偏离单位长度。先归一化，再从矩阵列同时恢复正余弦，
+  // 避免接近 ±90° 时反正弦损失精度，导致原本未移动的模型越过烘焙矩阵容差。
+  const [qx, qy, qz, qw] = value.rotation.value
+  const length = Math.hypot(qx, qy, qz, qw)
+  if (!Number.isFinite(length) || !length) throw new Error('播放器返回的旋转四元数无效')
+  const x = qx / length, y = qy / length, z = qz / length, w = qw / length
+  const m11 = 1 - 2 * (y * y + z * z)
+  const m22 = 1 - 2 * (x * x + z * z)
+  const m33 = 1 - 2 * (x * x + y * y)
   if (value.space === 'wgs84') {
     const [longitude, latitude, height] = value.position
+    // 地理使用东、北、天坐标和反向航向、俯仰。仅在真实奇异点将横滚并入航向。
+    const m21 = 2 * (w * z + x * y)
+    const cosPitch = Math.hypot(m21, m11)
+    const locked = cosPitch < 1e-12
     return {
       kind: 'geo', longitude, latitude, height,
-      heading: -Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)),
-      pitch: -Math.asin(Math.max(-1, Math.min(1, 2 * (w * y - z * x)))),
-      roll: Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)),
-      orientationQuaternion: [...value.rotation.value], scale: value.scale,
+      heading: locked ? -Math.atan2(2 * (w * z - x * y), m22) : -Math.atan2(m21, m11),
+      pitch: -Math.atan2(2 * (w * y - z * x), cosPitch),
+      roll: locked ? 0 : Math.atan2(2 * (w * x + y * z), m33),
+      // 单位四元数在机器舍入范围内沿用原始分量，避免未编辑时产生无意义的快照差异。
+      orientationQuaternion: Math.abs(length - 1) <= Number.EPSILON * 2 ? [...value.rotation.value] : [x, y, z, w],
+      scale: value.scale,
       altitudeMode: previous?.kind === 'geo' ? previous.altitudeMode : 'absolute',
     }
   }
-  // SceneStore/Three use intrinsic XYZ Euler angles in radians.
-  const sinY = Math.max(-1, Math.min(1, 2 * (x * z + w * y)))
-  const locked = Math.abs(sinY) >= 0.9999999
+  // 本地欧拉角按 XYZ 顺序，使用与制作端一致的余弦阈值。真奇异时将第三轴并入第一轴。
+  const minusM23 = 2 * (w * x - y * z)
+  const cosY = Math.hypot(minusM23, m33)
+  const locked = cosY < 1e-12
   return {
     kind: 'local', position: value.position,
-    rotation: [locked ? Math.atan2(2 * (y * z + w * x), 1 - 2 * (x * x + z * z))
-      : Math.atan2(2 * (w * x - y * z), 1 - 2 * (x * x + y * y)),
-    Math.asin(sinY),
-    locked ? 0 : Math.atan2(2 * (w * z - x * y), 1 - 2 * (y * y + z * z))],
+    rotation: [locked ? Math.atan2(2 * (y * z + w * x), m22) : Math.atan2(minusM23, m33),
+      Math.atan2(2 * (x * z + w * y), cosY),
+      locked ? 0 : Math.atan2(2 * (w * z - x * y), m11)],
     scale: value.scale,
   }
 }
@@ -112,7 +127,7 @@ const resolveBillboardImageUrl = (source: string): string => {
   }
 }
 
-export const projectObjectForUnity = (object: EditorObject, sceneId?: string): UnityObject => {
+export const projectObjectForUnity = (object: EditorObject, sceneId?: string, fixedAssetId?: string): UnityObject => {
   const transform = object.transform
   if (transform.kind === 'geo') {
     if (transform.altitudeMode !== 'absolute') throw new Error(`GIS 对象 ${object.name} 暂不支持贴地或相对地形高度，请使用绝对高度`)
@@ -146,8 +161,13 @@ export const projectObjectForUnity = (object: EditorObject, sceneId?: string): U
   const instanceDefinition = projectInstanceDefinition(object.metadata?.instanceDefinition, {
     instanceId: object.id, resourceId: getUnityModelAssetId(object), name: object.name, sceneId,
   })
+  // 先按编辑态身份验证，再只改写本次投影的副本，避免配置内部残留网页资源号。
+  if (instanceDefinition && fixedAssetId) {
+    instanceDefinition.resource = { ...(instanceDefinition.resource as Record<string, unknown>), resourceId: fixedAssetId }
+  }
   return {
     instanceId: object.id, objectType: billboard ? 'billboard' : object.type as UnityObject['objectType'], name: object.name,
+    ...(object.type === 'model' && object.placementKey ? { placementKey: object.placementKey } : {}),
     // 本地变换沿业务父级解释，顺序使用现有领域order，不另建存档字段。
     ...(object.parentInstanceId ? { parentInstanceId: object.parentInstanceId } : {}),
     siblingOrder: object.order,
@@ -173,7 +193,11 @@ export const projectObjectForUnity = (object: EditorObject, sceneId?: string): U
   }
 }
 
-export const projectSceneForUnity = (scene: EditorScene, firstPersonSupported = true, billboardSupported = true): UnityScene => {
+/** 修订来自实际编辑锁上下文或固定发布基础包，平台来自播放器握手。 */
+interface ProjectionContext { platform?: LightingPlatform; revisionNo?: number; preview?: boolean }
+
+export const projectSceneForUnity = (scene: EditorScene, firstPersonSupported = true, billboardSupported = true,
+  context: ProjectionContext = {}): UnityScene => {
   if (scene.type === 'gis' && scene.coordinateSystem.kind !== 'wgs84') throw new Error('GIS 场景必须使用 WGS84 坐标系')
   const index = buildSceneNodeIndex(scene.objects)
   // 老播放器跳过看板子树，避免子对象丢失局部变换基准后显示在错误位置。
@@ -197,18 +221,63 @@ export const projectSceneForUnity = (scene: EditorScene, firstPersonSupported = 
   for (const object of renderObjects) {
     if ((scene.type === 'gis') !== (object.transform.kind === 'geo')) throw new Error(`对象 ${object.name} 的坐标类型与场景不一致`)
   }
-  const objects = renderObjects.map((object) => projectObjectForUnity(object, scene.id))
   const resources = new Map<string, UnityScene['resources'][number]>()
+  const { platform, revisionNo } = context
+  // 未返回平台的旧播放器不能尝试用任一默认平台解析单平台发布清单。
+  const dependencies = scene.settings.dependencies
+  if (dependencies && typeof dependencies === 'object' && 'lightingTemplate' in dependencies && dependencies.lightingTemplate &&
+      platform !== 'WebGL' && platform !== 'StandaloneWindows64') {
+    throw new Error('当前播放器未返回支持的光照平台，已停止加载')
+  }
+  const template = getSceneLighting(scene.settings, context.preview ? platform : undefined)
+  const manifest = platform && template?.platformManifests[platform]
+  if (template && (!manifest || !Number.isSafeInteger(revisionNo) || !revisionNo || revisionNo < 1)) {
+    throw new Error('光照模板缺少匹配的播放器平台或场景修订，已停止加载')
+  }
+  const frozen = new Map(manifest?.resources.map(item => [item.resourceKey, item]))
+  const placements = new Set<string>()
   scene.objects.forEach((object) => {
     if (object.type !== 'model' || !object.asset) return
+    const fixed = frozen.get(object.asset.id)
+    if (template && object.asset.id === template.lightingResourceKey) throw new Error('模型不能引用场景光照资源')
+    if (object.placementKey) {
+      if (!fixed || placements.has(object.placementKey)) throw new Error('模型摆放键重复或缺少对应的固定修订')
+      placements.add(object.placementKey)
+    }
+    // 副本共享模型固定修订，但不共享原对象的摆放键。新增普通资源仍沿用原来的解析流程。
+    if (fixed) {
+      resources.set(fixed.resourceKey, { ...fixed, platform, kind: 'unity-model' })
+      return
+    }
+    // 模板副本无摆放身份，但仍须命中原模型固定清单。市场数字编号仅有网页修订。
+    if (template && object.asset.id.startsWith('model/')) {
+      throw new Error(`模型「${object.name}」缺少 ${platform} 固定清单资源 ${object.asset.id}`)
+    }
+    if (template && platform === 'StandaloneWindows64') {
+      throw new Error(`模型「${object.name}」缺少桌面平台资源（${platform}），请使用网页端或补齐对应平台资源`)
+    }
     resources.set(object.asset.id, {
       resourceKey: object.asset.id,
       assetId: getUnityModelAssetId(object),
       kind: object.asset.kind,
     })
   })
+  const objects = renderObjects.map(object => projectObjectForUnity(object, scene.id,
+    object.type === 'model' && object.asset ? frozen.get(object.asset.id)?.assetId : undefined))
+  let lightingTemplate: UnityScene['lightingTemplate']
+  if (template && manifest && platform) {
+    const { templateSceneId, templateVersionNo, lightingResourceKey } = template
+    const { lightmapsMode, requiredCapabilities } = manifest
+    // 保持服务端生成的绝对坐标、当地四元数与缩放。地图原点只影响播放器坐标转换，不能再次旋转模型。
+    if ((scene.type === 'gis') !== Boolean(template.geoAnchor)) throw new Error('光照模板参考系与场景类型不匹配')
+    lightingTemplate = { templateSceneId, templateVersionNo, lightingResourceKey, platform, lightmapsMode, requiredCapabilities,
+      ...(template.geoAnchor ? { geoAnchor: template.geoAnchor, headingDegrees: template.headingDegrees } : {}) }
+    // 场景级光照始终进入首包，不能等待首个模型分块驻留。
+    resources.set(lightingResourceKey, { ...frozen.get(lightingResourceKey)!, platform, kind: 'LIGHTING' })
+  }
   return {
-    schemaVersion: 1, id: scene.id, name: scene.name, type: scene.type, revisionNo: 0,
+    schemaVersion: 1, id: scene.id, name: scene.name, type: scene.type, revisionNo: revisionNo ?? 0,
+    ...(lightingTemplate ? { lightingTemplate } : {}),
     ...(scene.coordinateSystem.kind === 'wgs84' ? { geospatial: {
       origin: [scene.coordinateSystem.defaultLongitude, scene.coordinateSystem.defaultLatitude, scene.coordinateSystem.defaultHeight] as [number, number, number],
       terrainEnabled: scene.coordinateSystem.terrainEnabled,
@@ -246,6 +315,7 @@ export const projectSceneForUnityLoadedInstances = (
   loadedInstanceIds: ReadonlySet<string>,
   firstPersonSupported = true,
   billboardSupported = true,
+  context: ProjectionContext = {},
 ): UnityScene => {
   const index = buildSceneNodeIndex(scene.objects)
   const projectedIds = new Set<string>()
@@ -264,5 +334,5 @@ export const projectSceneForUnityLoadedInstances = (
   return projectSceneForUnity({
     ...scene,
     objects: scene.objects.filter((object) => projectedIds.has(object.id)),
-  }, firstPersonSupported, billboardSupported)
+  }, firstPersonSupported, billboardSupported, context)
 }

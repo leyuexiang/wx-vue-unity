@@ -1,3 +1,4 @@
+import { getSceneLighting, type LightingTemplate } from '@/scene-core/model/lightingTemplate'
 import { buildSceneNodeIndex } from '@/scene-platform/core/sceneNodeIndex'
 import type {
   AssetRef,
@@ -45,6 +46,8 @@ export interface SceneContainerPackage {
 }
 
 export interface SceneThreeDTargetPackage extends ScenePackageJsonObject {
+  /** 仅模型对象顶层保存，不向内容、元数据或依赖包重复写入实例映射。 */
+  placementKey?: string
   instanceId: string
   targetType: string
   resourceRefKeys: string[]
@@ -108,6 +111,8 @@ export interface SceneResourcePackage extends ScenePackageJsonObject {
   owners: SceneDependencyOwner[]
 }
 export interface SceneDependenciesPackage {
+  /** 删除全部摆放也保留两套清单，光照不归属于单个模型。 */
+  lightingTemplate?: LightingTemplate
   resources: SceneResourcePackage[]
   dataBindings: ScenePackageJsonValue[]
   behaviors: ScenePackageJsonValue[]
@@ -628,6 +633,7 @@ const toThreeTarget = (object: SceneObject, sceneId: string): SceneThreeDTargetP
   return {
     instanceId: object.id,
     targetType: object.type,
+    ...(object.type === 'model' && object.placementKey ? { placementKey: object.placementKey } : {}),
     // 父级为业务字段，不能从当前已加载引擎对象反推。
     ...(object.parentInstanceId ? { parentInstanceId: object.parentInstanceId } : {}),
     name: object.name,
@@ -1122,18 +1128,9 @@ const toTwoDComponent = (
   }
 }
 
-const addOwner = (owners: SceneDependencyOwner[], owner: SceneDependencyOwner) => {
-  if (
-    !owners.some(
-      (item) =>
-        item.domain === owner.domain &&
-        item.ownerType === owner.ownerType &&
-        item.instanceId === owner.instanceId &&
-        item.ownerKey === owner.ownerKey,
-    )
-  )
-    owners.push(owner)
-}
+/** 用结构化键区分领域、拥有者种类和编号，避免同模型多摆放时逐个回扫已有列表。 */
+const ownerIdentity = (owner: SceneDependencyOwner) =>
+  JSON.stringify([owner.domain, owner.ownerType, owner.instanceId, owner.ownerKey])
 
 /**
  * 按协议稳定键合并依赖记录，后出现的当前实例投影覆盖旧镜像。
@@ -1181,6 +1178,8 @@ const collectDependencies = (
 ): SceneDependenciesPackage => {
   const resources = new Map<string, SceneResourcePackage>()
   const previousTwoDImages = new Map<string, SceneResourcePackage>()
+  // 仅共享资源第二次使用时建立一次索引，作用域限于本次保存。
+  const ownerIndexes = new Map<SceneDependencyOwner[], Set<string>>()
   const settings = getSettings(scene)
   /**
    * 已组装的新场景把正式依赖保存于 settings.dependencies。仅当它不存在时，才读取历史镜像，
@@ -1195,6 +1194,9 @@ const collectDependencies = (
    * 旧格式场景没有正式 dependencies 包，才读取 sceneRuntimeDependencies 作为兼容回退。
    */
   const hasFormalDependencyPackage = isScenePackageRecord(settings.dependencies)
+  const lightingTemplate = getSceneLighting(settings)
+  // 模型所有者按当前对象重建，网页资产号取自完整清单。
+  const frozenModels = new Map(lightingTemplate?.platformManifests.WebGL?.resources.map(item => [item.resourceKey, item.assetId]))
 
   /**
    * 记录旧版本二维资源投影使用过的编号。重新保存时，这些资源若没有三维拥有者必须移除，
@@ -1249,6 +1251,7 @@ const collectDependencies = (
       .map((owner) => getRecord(owner))
       .filter((owner) => getString(owner.domain) && getString(owner.ownerType))
       .map((owner) => owner as SceneDependencyOwner)
+    if (lightingTemplate && kind === 'unity-model' && frozenModels.has(resourceKey)) continue
     const persistentOwners = owners.filter(
       (owner) => !(owner.domain === 'twoD' && owner.ownerType === 'instance'),
     )
@@ -1283,7 +1286,16 @@ const collectDependencies = (
     const previousImage = asset.kind === 'image' ? previousTwoDImages.get(asset.id) : undefined
     const old = resources.get(asset.id) ?? previousImage
     if (old) {
-      addOwner(old.owners, owner)
+      let index = ownerIndexes.get(old.owners)
+      if (!index) {
+        index = new Set(old.owners.map(ownerIdentity))
+        ownerIndexes.set(old.owners, index)
+      }
+      const key = ownerIdentity(owner)
+      if (!index.has(key)) {
+        index.add(key)
+        old.owners.push(owner)
+      }
       old.kind = asset.kind
       if (asset.hash) old.contentHash = asset.hash
       // 图片只有在当前组件或三维对象重新引用时才写回资源包，已移除的图片不会随历史描述保留。
@@ -1293,9 +1305,15 @@ const collectDependencies = (
       }
       return
     }
+    // 固定模型的物理编号由平台清单提供，不能把网页端派生的编号重复写入跨平台元数据。
+    let metadata = asset.metadata
+    if (metadata && frozenModels.has(asset.id)) {
+      const { assetId: _runtimeAssetId, ...extensions } = metadata
+      metadata = Object.keys(extensions).length ? extensions : undefined
+    }
     resources.set(asset.id, {
       resourceKey: asset.id,
-      assetId: asset.id,
+      assetId: asset.kind === 'unity-model' ? frozenModels.get(asset.id) ?? asset.id : asset.id,
       kind: asset.kind,
       /**
        * 资源包只保存稳定编号和摘要。AssetRef.url 可能是临时授权地址，必须在编辑或运行态
@@ -1310,10 +1328,10 @@ const collectDependencies = (
             ),
           }
         : {}),
-      ...(asset.metadata
+      ...(metadata
         ? {
             metadata: cloneResourcePersistenceValue(
-              asset.metadata,
+              metadata,
               `$.dependencies.resources.${asset.id}.metadata`,
             ),
           }
@@ -1444,6 +1462,7 @@ const collectDependencies = (
     '$.dependencies.behaviors',
   ) as ScenePackageJsonValue[]
   return {
+    ...(lightingTemplate ? { lightingTemplate } : {}),
     resources: Array.from(resources.values()),
     dataBindings: mergeDependencyRecords(
       [...sceneDataBindings, ...projectedDataBindings],

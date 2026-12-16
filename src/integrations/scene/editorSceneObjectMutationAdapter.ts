@@ -10,6 +10,7 @@ import {
 } from '@/scene-platform'
 import { createSnowflakeId } from '@/utils/snowflakeId'
 import { ensureEditorSceneStreamingChunks } from './editorSceneStreamingChunkAdapter'
+import { prepareSubtreeCopy } from './editorSceneSubtreeCopy'
 
 export type EditorSceneObjectMutationSkipReason =
   | 'missing-store'
@@ -231,6 +232,8 @@ const createDuplicatedEditorSceneObject = (
 ): SceneObject => {
   const duplicated = cloneDeep(source)
   duplicated.id = duplicatedObjectId
+  // 单对象复制也要与批量复制一致，清除新实例无权复用的烘焙位置。
+  delete duplicated.placementKey
   if (duplicated.effect?.id === source.id) duplicated.effect.id = duplicatedObjectId
 
   if (duplicated.metadata) {
@@ -391,6 +394,8 @@ export const duplicateEditorSceneObjectWithCommand = ({
 
   const duplicatedObjectId = createSnowflakeId()
   const duplicatedObject = createDuplicatedEditorSceneObject(sourceObject, duplicatedObjectId)
+  prepareSubtreeCopy(duplicatedObject, new Map([[sourceObject.id, duplicatedObjectId]]), sourceObject,
+    id => Boolean(store.getObject(id)))
   const previousSelectedObjectId = store.getSelectedObjectId()
   const previousStreaming = cloneDeep(store.getScene().streaming)
   let insertionIndex = store.getObjects().findIndex((object) => object.id === sourceObject.id) + 1

@@ -64,12 +64,15 @@ export interface UnitySessionInitializePayload {
 }
 
 export interface UnitySessionInitializeResponse {
+  /** 新播放器握手返回真实构建平台；旧播放器仅能打开普通场景。 */
+  platform?: import('@/scene-core/model/lightingTemplate').LightingPlatform
   protocolVersion: typeof UNITY_EDITOR_PROTOCOL_VERSION
   runtimeVersion: string
   capabilities: UnityRuntimeCapabilities
 }
 
 export interface UnitySceneSnapshotDto {
+  lightingTemplate?: import('@/scene-core/model/lightingTemplate').ProjectedLighting
   vegetation?: VegetationSystemDefinition | null
   /** 固定发布以轻量模型外壳开启播放器驱动的驻留协商。 */
   publicationStreaming?: true
@@ -214,6 +217,15 @@ export type UnityEditorEventType =
   | 'editor.v1.runtime.metrics'
 
 export interface UnityRuntimeCapabilities {
+  /** 旧播放器可缺失；只有插件版本、光照模式和所需能力均匹配才允许加载烘焙模板。 */
+  lighting?: {
+    pluginVersion: number
+    lightmapsModes: string[]
+    supportedCapabilities: string[]
+    /** 旧版汇总角度，不能单独用于授权。 */
+    geoHeadingDegrees?: number[]
+    supportedProfiles?: import('@/scene-core/model/lightingTemplate').LightingProfile[]
+  }
   sceneTypes: Array<'local3d' | 'gis'>
   objectTypes: string[]
   gizmoModes: Array<'translate' | 'rotate' | 'scale'>

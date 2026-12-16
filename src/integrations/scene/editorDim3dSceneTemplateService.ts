@@ -61,7 +61,8 @@ const TEMPLATE_SCOPE_SET: ReadonlySet<Dim3dSceneTemplateSaveScope> = new Set([
 ])
 /** 固定模板类型的运行时白名单，防止调用方绕过表单后把未知字符串发送给后端。 */
 const TEMPLATE_TYPE_SET: ReadonlySet<Dim3dTemplateType> = new Set(
-  Object.values(DIM3D_TEMPLATE_TYPE),
+  // 光照模板必须来自美术发布，普通场景另存不能继承管理目录新增的类别。
+  [DIM3D_TEMPLATE_TYPE.INDUSTRY, DIM3D_TEMPLATE_TYPE.EXHIBITION],
 )
 
 /** 只保留非空可选字符串，避免向后端发送无意义空值并覆盖其身份默认逻辑。 */

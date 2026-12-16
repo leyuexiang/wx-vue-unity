@@ -22,6 +22,35 @@ it('发布确认保持字符串编号、保存修订和稳定请求号，拒绝�
   await expect(api.publishCurrentScene(sceneId, 5, 'request-stable')).rejects.toThrow('发布回执')
 })
 
+it('网页兼容未标平台的历史凭证，桌面及跨平台回执严格核对', async () => {
+  const { issuePublicationTicket } = await import('../fixedPublicationManagement')
+  const data = { publicationId: 'PUB-10', ticketId: 'TKT-11', token: 'a'.repeat(43), scope: 'READ', expiresInSeconds: 60 }
+  transport.mockResolvedValue({ code: 200, data })
+  await expect(issuePublicationTicket('PUB-10', 60)).resolves.toEqual(data)
+  await expect(issuePublicationTicket('PUB-10', 60, 'StandaloneWindows64')).rejects.toThrow('平台')
+  transport.mockResolvedValue({ code: 200, data: { ...data, platform: 'StandaloneWindows64' } })
+  await expect(issuePublicationTicket('PUB-10', 60)).rejects.toThrow('平台')
+  await expect(issuePublicationTicket('PUB-10', 60, 'StandaloneWindows64')).resolves.toMatchObject({ platform: 'StandaloneWindows64' })
+})
+
+it('桌面凭证按原平台续期，丢弃漂移回执后继续请求原平台', async () => {
+  vi.useFakeTimers()
+  const { renewManagedPreviewTicket } = await import('../fixedPublicationManagement')
+  const initial = { publicationId: 'PUB-10', ticketId: 'TKT-11', token: 'a'.repeat(43), scope: 'READ' as const,
+    platform: 'StandaloneWindows64' as const, expiresInSeconds: 60 }
+  const issue = vi.fn().mockResolvedValueOnce({ ...initial, platform: 'WebGL' }).mockResolvedValueOnce(initial)
+  const onTicket = vi.fn()
+  const stop = renewManagedPreviewTicket(initial, { issue, onTicket, onExpired: vi.fn() })
+  try {
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(issue).toHaveBeenCalledWith('PUB-10', 60, 'StandaloneWindows64')
+    expect(onTicket).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(issue).toHaveBeenLastCalledWith('PUB-10', 60, 'StandaloneWindows64')
+    expect(onTicket).toHaveBeenCalledWith(initial)
+  } finally { stop() }
+})
+
 it('签发只读凭证不进入地址，身份切换后丢弃迟到凭证', async () => {
   const api = await import('../fixedPublicationManagement')
   let complete!: (data: unknown) => void

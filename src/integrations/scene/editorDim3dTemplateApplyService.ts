@@ -123,6 +123,11 @@ export const applyEditorDim3dTemplate = async (
       : undefined),
   })
   if (!templateLoadResult.scene) throw new Error('模板接口未返回可应用的场景内容')
+  // 客户端直接替换无法执行服务端按版本重映射与依赖授权。
+  const dependencies = templateLoadResult.scene.settings.dependencies
+  if (dependencies && typeof dependencies === 'object' && 'lightingTemplate' in dependencies && dependencies.lightingTemplate) {
+    throw new Error('请从模板管理创建独立的光照场景')
+  }
   if (options.isActive && !options.isActive()) throw new Error('模板应用已随页面关闭取消')
 
   const replacement = createEditorSceneFromTemplate(

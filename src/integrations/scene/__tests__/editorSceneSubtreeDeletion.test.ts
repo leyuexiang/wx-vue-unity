@@ -49,6 +49,19 @@ afterEach(() => {
 })
 
 describe('三维子树批量删除', () => {
+  it('删除后保存移除摆放键，撤销恢复同一模型与原始摆放，重做再次移除', async () => {
+    const options = await setup()
+    const { store, host } = options
+    store.upsertObject({ ...store.getObject('deep')!, type: 'model', placementKey: 'baked-deep' })
+    const savedModels = () => JSON.parse(serializeSceneDefinitionToFourPackages(store.getScene()).threeDJson).objects
+    expect(await deleteEditorSceneSubtrees(host, ['parent'])).toBe(true)
+    expect(savedModels()).toEqual([])
+    expect(await dispatchEditorHistory('undo', options)).toBe(true)
+    expect(savedModels()).toMatchObject([{ instanceId: 'deep', placementKey: 'baked-deep' }])
+    expect(await dispatchEditorHistory('redo', options)).toBe(true)
+    expect(savedModels()).toEqual([])
+  })
+
   it('去重后只同步一次并登记一步，与二维编辑按顺序回放', async () => {
     const options = await setup()
     const { host, store, commandBus } = options

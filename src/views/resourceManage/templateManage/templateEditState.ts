@@ -1,3 +1,4 @@
+import { DIM3D_TEMPLATE_TYPE } from '@/servers/manual/dim3d/api/template'
 import type { Dim3dSceneTemplateEditBody, Dim3dTemplateForm, Dim3dTemplateType } from '@/servers/manual/dim3d/api/template'
 
 /** 卡片只提供详情定位和已经解析的同一张封面，保存值由详情回填。 */
@@ -57,7 +58,8 @@ export function createTemplateEditPayload(
 export function getTemplateEditMissingFieldMessage(form: TemplateEditFormState, requiresTemplateFile = true) {
   if (!form.templateName.trim()) return '请输入模板名称'
   if (!form.templateType) return '请选择模板类型'
-  if (!form.category.trim()) return '请选择模板分类'
+  // 光照模板分类字典尚未配置时允许保留未分类状态。
+  if (form.templateType !== DIM3D_TEMPLATE_TYPE.LIGHTING && !form.category.trim()) return '请选择模板分类'
   if (requiresTemplateFile && !form.templateFileId.trim()) return '模板详情缺少模板文件编号，暂不能保存'
   return ''
 }
