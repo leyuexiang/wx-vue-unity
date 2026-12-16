@@ -231,7 +231,10 @@ export const projectSceneForUnity = (scene: EditorScene, firstPersonSupported = 
   }
   const template = getSceneLighting(scene.settings, context.preview ? platform : undefined)
   const manifest = platform && template?.platformManifests[platform]
-  if (template && (!manifest || !Number.isSafeInteger(revisionNo) || !revisionNo || revisionNo < 1)) {
+  if (template && !manifest) {
+    throw new Error(platform === 'WebGL' ? '该模板仅发布了桌面资源，请使用桌面平台加载' : '该模板仅发布了网页资源，请使用网页平台加载')
+  }
+  if (template && (!Number.isSafeInteger(revisionNo) || !revisionNo || revisionNo < 1)) {
     throw new Error('光照模板缺少匹配的播放器平台或场景修订，已停止加载')
   }
   const frozen = new Map(manifest?.resources.map(item => [item.resourceKey, item]))

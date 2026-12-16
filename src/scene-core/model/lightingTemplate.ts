@@ -33,7 +33,7 @@ export interface LightingTemplate {
   templateSceneId: string
   templateVersionNo: number
   lightingResourceKey: string
-  /** 编辑态两平台必须完整，固定发布票据只允许携带指定平台。 */
+  /** 编辑态保留已发布的平台，固定发布票据只允许携带指定平台。 */
   platformManifests: Partial<Record<LightingPlatform, LightingManifest>>
 }
 export type ProjectedLighting = Omit<LightingTemplate, 'platformManifests'> &
@@ -93,7 +93,7 @@ function readManifest(value: unknown, lightingKey: string) {
   return { manifest, keys }
 }
 
-/** 草稿禁止缺失任一平台，公开预览显式限制到票据选择的平台。 */
+/** 草稿保留全部实际发布平台，公开预览严格读取票据指定平台。 */
 export function readLightingTemplate(value: unknown, preview?: LightingPlatform): LightingTemplate | undefined {
   if (value === undefined || value === null) return undefined
   if (!isRecord(value)) throw new Error('光照模板格式无效')
@@ -107,9 +107,15 @@ export function readLightingTemplate(value: unknown, preview?: LightingPlatform)
   const frame = value.geoAnchor === undefined && value.headingDegrees === undefined ? undefined
     : readLightingGeoFrame(value.geoAnchor, value.headingDegrees)
   const result: LightingTemplate = { templateSceneId, templateVersionNo, lightingResourceKey, platformManifests: {}, ...frame }
-  const first = readManifest(platformManifests[preview ?? 'WebGL'], lightingResourceKey)
-  result.platformManifests[preview ?? 'WebGL'] = first.manifest
-  if (!preview) {
+  const platforms = Object.keys(platformManifests)
+  if (!platforms.length || platforms.some(name => name !== 'WebGL' && name !== 'StandaloneWindows64')) {
+    throw new Error('光照模板缺少有效平台')
+  }
+  const primary = preview ?? (platforms.includes('WebGL') ? 'WebGL' : 'StandaloneWindows64')
+  if (!platforms.includes(primary)) throw new Error('光照模板未发布当前播放器平台')
+  const first = readManifest(platformManifests[primary], lightingResourceKey)
+  result.platformManifests[primary] = first.manifest
+  if (!preview && platforms.length === 2) {
     const desktop = readManifest(platformManifests.StandaloneWindows64, lightingResourceKey)
     if (!sameLightingRequirements(first.manifest, desktop.manifest)) throw new Error('光照模板两平台的能力组合不一致')
     if (desktop.keys.size !== first.keys.size || desktop.manifest.resources.some(item => !first.keys.has(item.resourceKey))) {

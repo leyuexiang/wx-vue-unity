@@ -234,9 +234,25 @@ it.each(['light-room', 'light/room', 'scene-lighting/Room', 'scene-lighting/room
   expect(() => readLightingTemplate({ ...lightingTemplate, lightingResourceKey: key })).toThrow('光照模板')
 })
 
+it.each(['WebGL', 'StandaloneWindows64'] as const)('单平台 %s 保存重开只引用本端，禁止跨端加载', platform => {
+  const other = platform === 'WebGL' ? 'StandaloneWindows64' : 'WebGL'
+  const selected = lightingTemplate.platformManifests[platform]
+  const single = { ...lightingTemplate, platformManifests: { [platform]: selected } }
+  const draft = { ...scene, settings: { dependencies: { lightingTemplate: single } } }
+  const saved = serializeSceneDefinitionToFourPackages(draft)
+  const restored = reopen(saved)
+  const projected = projectSceneForUnity(restored, true, true, { platform, revisionNo: 1 })
+  expect(projected.resources).toMatchObject(selected.resources.map(({ assetId, revision }) => ({ assetId, revision })))
+  expect(JSON.parse(serializeSceneDefinitionToFourPackages(restored).dependenciesJson).lightingTemplate).toEqual(single)
+  expect(() => projectSceneForUnity(restored, true, true, { platform: other, revisionNo: 1 })).toThrow('平台')
+  expect(() => readLightingTemplate(single, other)).toThrow('平台')
+})
+
 it('拒绝缺平台、重复资源、缺修订及重复摆放，禁止降级到最新模型', () => {
   expect(() => projectSceneForUnity(scene)).toThrow('平台')
-  expect(() => readLightingTemplate({ ...lightingTemplate, platformManifests: { WebGL: manifest('20') } })).toThrow()
+  for (const platformManifests of [{}, { WebGL: manifest('20'), other: manifest('10') }]) {
+    expect(() => readLightingTemplate({ ...lightingTemplate, platformManifests })).toThrow('平台')
+  }
   const bad = structuredClone(lightingTemplate)
   bad.platformManifests.WebGL.resources.push(bad.platformManifests.WebGL.resources[0]!)
   expect(() => readLightingTemplate(bad)).toThrow('重复')

@@ -44,6 +44,8 @@ export interface Dim3dTemplatePageVo {
   sourceType?: 'BUSINESS_SCENE' | 'ART_BAKED'
   /** 仅服务端明确确认本版本双端地理验收完成时才允许选择地图锚点。 */
   lightingGisVerified?: boolean
+  /** 当前上线版本实际提供的资源平台，旧服务可不返回。 */
+  lightingPlatforms?: import('@/scene-core/model/lightingTemplate').LightingPlatform[]
   /** 服务端按两端实际验证结果返回允许的模板朝向，不以自由数值替代。 */
   lightingGeoHeadingDegrees?: number[]
   lightingProfile?: import('@/scene-core/model/lightingTemplate').LightingProfile

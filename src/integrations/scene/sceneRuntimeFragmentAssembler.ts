@@ -1600,7 +1600,7 @@ export const assembleSceneDefinitionFromRuntimeFragments = (
    */
   const dependencyFragments = collectDependencyFragmentRecords(input.behaviorFragments)
   const dependencyRecords = mergeDependencies(dependencySeed, dependencyFragments, assetRecords)
-  // 固定发布只接收票据平台清单，编辑态持有双平台，持久化资源编号以网页平台为准。
+  // 固定发布只接收票据平台清单，编辑态保留版本内全部平台。
   const lighting = readLightingTemplate(formalDependencySeed?.lightingTemplate, input.options?.publicationPlatform)
   if (lighting) dependencyRecords.lightingTemplate = lighting
   const resourceIndex = createResourceIndex(
@@ -1621,7 +1621,8 @@ export const assembleSceneDefinitionFromRuntimeFragments = (
     ...collectFragmentRecords(input.threeDFragments, '$.threeDFragments'),
   ])
   // 使用固定修订定位符替换当前版本定位符，光照不作为实例资产。
-  for (const resource of lighting?.platformManifests[input.options?.publicationPlatform ?? 'WebGL']?.resources ?? []) {
+  const primaryPlatform = input.options?.publicationPlatform ?? (lighting?.platformManifests.WebGL ? 'WebGL' : 'StandaloneWindows64')
+  for (const resource of lighting?.platformManifests[primaryPlatform]?.resources ?? []) {
     if (resource.resourceKey === lighting?.lightingResourceKey) continue
     const asset = resourceIndex.get(resource.resourceKey)
     if (asset && (asset.kind !== 'unity-model' || String(asset.metadata?.assetId ?? asset.id) !== resource.assetId)) {

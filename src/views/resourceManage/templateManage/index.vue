@@ -141,7 +141,7 @@
                 v-if="String(slotProps.record.templateSceneId ?? '').trim()"
                 class="manage-model-card__edit manage-scene-card__enter"
                 :title="slotProps.record.templateType === DIM3D_TEMPLATE_TYPE.LIGHTING && !getLightingCreationVersion(slotProps.record)
-                  ? '光照模板尚未上线或当前光照组合未通过双端验证' : '从模板创建场景'"
+                  ? '光照模板尚未上线或当前光照组合未通过平台验证' : '从模板创建场景'"
                 :disabled="slotProps.record.templateType === DIM3D_TEMPLATE_TYPE.LIGHTING && !getLightingCreationVersion(slotProps.record)"
                 :loading="isOperationPending(slotProps.record.id)"
                 @click.stop.prevent="openCreateSceneDialog(slotProps.record)"
@@ -534,8 +534,11 @@ const list = computed(() =>
         ? String(item.id)
         : createStableTemplateKey(item, index)
     const coverImageId = String(item.coverImageId ?? item.coverAssetId ?? '').trim()
+    const platformLabel = item.lightingPlatforms?.length === 1
+      ? item.lightingPlatforms[0] === 'WebGL' ? '仅网页 · ' : '仅桌面 · '
+      : ''
     const templateSnapshotLabel = item.templateType === DIM3D_TEMPLATE_TYPE.LIGHTING
-      ? item.publishedVersionNo ? `发布版本 ${item.publishedVersionNo}` : '暂无发布版本'
+      ? item.publishedVersionNo ? `${platformLabel}发布版本 ${item.publishedVersionNo}` : '暂无发布版本'
       : item.templateSceneId
       ? getTemplateSnapshotLabel(getTemplateCardMetadata(item))
       : ''
@@ -911,7 +914,7 @@ const openCreateSceneDialog = async (record: TemplateCardRecord) => {
   const lighting = record.templateType === DIM3D_TEMPLATE_TYPE.LIGHTING
   const templateVersionNo = getLightingCreationVersion(record)
   if (lighting && !templateVersionNo) {
-    ElMessage.warning('光照模板尚未上线或当前光照组合未通过双端验证')
+    ElMessage.warning('光照模板尚未上线或当前光照组合未通过平台验证')
     return
   }
   if (!lighting && !hasTemplateCreationMetadata(getTemplateCardMetadata(record))) {

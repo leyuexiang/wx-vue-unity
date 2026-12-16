@@ -1195,8 +1195,9 @@ const collectDependencies = (
    */
   const hasFormalDependencyPackage = isScenePackageRecord(settings.dependencies)
   const lightingTemplate = getSceneLighting(settings)
-  // 模型所有者按当前对象重建，网页资产号取自完整清单。
-  const frozenModels = new Map(lightingTemplate?.platformManifests.WebGL?.resources.map(item => [item.resourceKey, item.assetId]))
+  // 草稿主编号与制作端一致。双端优先网页，纯桌面版本保留桌面原编号。
+  const manifests = lightingTemplate?.platformManifests
+  const frozenModels = new Map((manifests?.WebGL ?? manifests?.StandaloneWindows64)?.resources.map(item => [item.resourceKey, item.assetId]))
 
   /**
    * 记录旧版本二维资源投影使用过的编号。重新保存时，这些资源若没有三维拥有者必须移除，
