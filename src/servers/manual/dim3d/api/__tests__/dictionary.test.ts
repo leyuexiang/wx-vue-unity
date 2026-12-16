@@ -7,13 +7,14 @@ vi.mock('../auth', () => ({
 }))
 
 type DictionaryApi = typeof import('../dictionary')
-// 经业务适配器的真实导出验证全部入口，模板字典沿用产品已定义的两个类型。
+// 经业务适配器的真实导出验证全部入口，三类模板分别请求各自的分类字典。
 const categories = [
   { type: 'dim3d_model_category', read: (api: DictionaryApi) => api.getDim3dModelCategoryDictionary() },
   { type: 'dim3d_icon_category', read: (api: DictionaryApi) => api.getDim3dIconCategoryDictionary() },
   { type: 'dim3d_scene_category', read: (api: DictionaryApi) => api.getDim3dSceneCategoryDictionary() },
   { type: 'dim3d_template_industry', read: (api: DictionaryApi) => api.getDim3dTemplateCategoryDictionary('dim3d_template_industry') },
   { type: 'dim3d_template_exhibition', read: (api: DictionaryApi) => api.getDim3dTemplateCategoryDictionary('dim3d_template_exhibition') },
+  { type: 'dim3d_template_lighting', read: (api: DictionaryApi) => api.getDim3dTemplateCategoryDictionary('dim3d_template_lighting') },
   { type: 'dim3d_access_mode', read: (api: DictionaryApi) => api.getDim3dAccessModeDictionary() },
 ]
 
