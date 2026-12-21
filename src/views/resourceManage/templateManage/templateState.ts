@@ -94,8 +94,35 @@ export function createLightingGeoFields(anchor: LightingGeoAnchor, heading: Ligh
   return readLightingGeoFrame(anchor, heading)
 }
 
+/** 旧目录没有平台或组合公告时不猜测支持范围。 */
+function validLightingPlatforms(platforms: Dim3dTemplatePageVo['lightingPlatforms']) {
+  return platforms === undefined || (Array.isArray(platforms) && platforms.length > 0 &&
+    new Set(platforms).size === platforms.length &&
+    platforms.every(value => value === 'WebGL' || value === 'StandaloneWindows64'))
+}
+
+function lightingPlatformLabel(platforms: Dim3dTemplatePageVo['lightingPlatforms']) {
+  if (platforms === undefined) return ''
+  if (!validLightingPlatforms(platforms)) return '平台信息无效'
+  return platforms.length === 2 ? '网页和桌面' : platforms[0] === 'WebGL' ? '仅网页' : '仅桌面'
+}
+
+export function getLightingTemplateLabel(row: Dim3dTemplatePageVo) {
+  if (!row.publishedVersionNo) return '尚未发布'
+  const platform = lightingPlatformLabel(row.lightingPlatforms)
+  const profile = row.lightingProfile
+  if (profile === undefined) return platform || '光照模板'
+  if (!validLightingProfile(profile)) return '光照能力信息无效'
+  const names: Record<string, string> = {
+    directional: '方向贴图', 'shadow-mask': '阴影遮罩', 'light-probes': '光照探针', 'reflection-probes': '烘焙反射探针',
+  }
+  const combination = profile.requiredCapabilities.slice(1).map(key => names[key]).join(' + ') || '基础颜色图'
+  return [platform, combination, profile.local ? '' : '暂停创建'].filter(Boolean).join(' · ')
+}
+
 /** 光照模板仅从美术发布目录创建，不把当前编辑版或未上线版本当成可用版本。 */
 export function getLightingCreationVersion(row: Dim3dTemplatePageVo): number | undefined {
+  if (!validLightingPlatforms(row.lightingPlatforms)) return
   if (row.lightingProfile !== undefined && (!validLightingProfile(row.lightingProfile) || !row.lightingProfile.local)) return
   const version = row.publishedVersionNo
   return row.templateType === DIM3D_TEMPLATE_TYPE.LIGHTING && row.sourceType === 'ART_BAKED' &&

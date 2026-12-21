@@ -7,6 +7,7 @@ import {
   createTemplateListRequestParams,
   getTemplateSnapshotLabel,
   getLightingCreationVersion,
+  getLightingTemplateLabel,
   prepareTemplateSceneCreationAttempt,
   resolveTemplateSnapshotMetadata,
 } from '../templateState'
@@ -68,6 +69,27 @@ describe('从模板创建场景的请求和回执', () => {
   const payload = {
     templateSceneId: '8201', name: '模板实例', targetSceneType: 'local3d' as const, sceneDesc: '展厅',
   }
+
+  it.each([
+    { extra: [], label: '基础颜色图' },
+    { extra: ['light-probes'], label: '光照探针' },
+    { extra: ['reflection-probes'], label: '烘焙反射探针' },
+    { extra: ['light-probes', 'reflection-probes'], label: '光照探针 + 烘焙反射探针' },
+  ])('目录和创建弹窗展示网页完整光照组合 $label', ({ extra, label }) => {
+    const row = { templateType: DIM3D_TEMPLATE_TYPE.LIGHTING, sourceType: 'ART_BAKED' as const, status: 'ONLINE' as const,
+      templateSceneId: '8201', publishedVersionNo: 1, lightingPlatforms: ['WebGL' as const],
+      lightingProfile: { lightmapsMode: 'NonDirectional' as const, requiredCapabilities: ['baked-color', ...extra],
+        local: true, geoHeadingDegrees: [] } }
+    expect(getLightingTemplateLabel(row)).toBe(`仅网页 · ${label}`)
+    expect(getLightingCreationVersion(row)).toBe(1)
+    expect(getLightingTemplateLabel({ ...row, lightingPlatforms: ['StandaloneWindows64'] })).toBe(`仅桌面 · ${label}`)
+    expect(getLightingTemplateLabel({ ...row, lightingPlatforms: ['WebGL', 'StandaloneWindows64'] })).toBe(`网页和桌面 · ${label}`)
+    expect(getLightingCreationVersion({ ...row, lightingPlatforms: [] })).toBeUndefined()
+    expect(getLightingCreationVersion({ ...row, lightingPlatforms: ['WebGL', 'WebGL'] })).toBeUndefined()
+    const withdrawn = { ...row, lightingProfile: { ...row.lightingProfile, local: false } }
+    expect(getLightingTemplateLabel(withdrawn)).toBe(`仅网页 · ${label} · 暂停创建`)
+    expect(getLightingCreationVersion(withdrawn)).toBeUndefined()
+  })
 
   it('仅使用已发布美术版本并校验版本化回执的初始修订与编号类型', () => {
     const row = { templateType: DIM3D_TEMPLATE_TYPE.LIGHTING, sourceType: 'ART_BAKED', status: 'ONLINE',

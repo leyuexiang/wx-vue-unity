@@ -167,6 +167,21 @@ describe('JsonRpcUnityCloudRuntime', () => {
     await runtime.disconnect()
   })
 
+  it('两种单项均通过时仍须明确公告共存组合，旧播放器给出更新提示', async () => {
+    const requiredCapabilities = ['baked-color', 'light-probes', 'reflection-probes']
+    const profiles = requiredCapabilities.slice(1).map(key => ({
+      ...template, requiredCapabilities: ['baked-color', key], local: true, geoHeadingDegrees: [],
+    }))
+    const { transport, request } = createTransport({ platform: 'WebGL', capabilities: { ...capabilities,
+      lighting: { ...plugin, supportedCapabilities: requiredCapabilities, supportedProfiles: profiles } } })
+    const runtime = new JsonRpcUnityCloudRuntime(transport)
+    await runtime.connect()
+    const scene = { ...createEmptyScene('302'), lightingTemplate: { ...template, requiredCapabilities } }
+    await expect(runtime.loadScene(scene)).rejects.toThrow('更新播放器')
+    expect(request).toHaveBeenCalledTimes(1)
+    await runtime.disconnect()
+  })
+
   it('已验证光照能力与平台后将场景修订和光照身份发送到引擎', async () => {
     const { transport, request } = createTransport({ platform: 'WebGL', capabilities: { ...capabilities, lighting: plugin } })
     const runtime = new JsonRpcUnityCloudRuntime(transport)

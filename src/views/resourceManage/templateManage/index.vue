@@ -100,6 +100,7 @@
           <span
             v-if="slotProps.record.templateSnapshotLabel"
             class="manage-scene-card__type"
+            :class="{ 'manage-template-card__lighting': slotProps.record.templateType === DIM3D_TEMPLATE_TYPE.LIGHTING }"
             :title="slotProps.record.templateSnapshotLabel"
           >{{ slotProps.record.templateSnapshotLabel }}</span>
           <!-- 后端明确返回 ONLINE/OFFLINE 时才绘制状态角标，未知状态保持中性占位而不误导用户。 -->
@@ -263,7 +264,7 @@
           <el-input v-model="sceneCreationName" maxlength="100" placeholder="请输入新场景名称" />
         </el-form-item>
         <el-form-item v-if="sceneCreationTemplate?.templateVersionNo" label="光照模板">
-          发布版本 {{ sceneCreationTemplate.templateVersionNo }}
+          {{ sceneCreationTemplate.lightingLabel }}
         </el-form-item>
         <el-form-item label="场景类型">
           <!-- 光照模板仅支持普通场景时直接展示固定类型，避免用户选到无法提交的选项。 -->
@@ -364,6 +365,7 @@ import {
   createTemplateListRequestParams,
   getTemplatePageAfterDeletion,
   getLightingCreationVersion,
+  getLightingTemplateLabel,
   getTemplateSnapshotLabel,
   hasTemplateCreationMetadata,
   isTemplateBusinessId,
@@ -509,6 +511,7 @@ const sceneCreationTemplate = shallowRef<{
   lightingGisVerified: boolean
   allowQuarterTurn: boolean
   templateVersionNo?: number
+  lightingLabel?: string
   id: string
   sceneId: string
   description: string
@@ -534,11 +537,8 @@ const list = computed(() =>
         ? String(item.id)
         : createStableTemplateKey(item, index)
     const coverImageId = String(item.coverImageId ?? item.coverAssetId ?? '').trim()
-    const platformLabel = item.lightingPlatforms?.length === 1
-      ? item.lightingPlatforms[0] === 'WebGL' ? '仅网页 · ' : '仅桌面 · '
-      : ''
     const templateSnapshotLabel = item.templateType === DIM3D_TEMPLATE_TYPE.LIGHTING
-      ? item.publishedVersionNo ? `${platformLabel}发布版本 ${item.publishedVersionNo}` : '暂无发布版本'
+      ? getLightingTemplateLabel(item)
       : item.templateSceneId
       ? getTemplateSnapshotLabel(getTemplateCardMetadata(item))
       : ''
@@ -944,7 +944,8 @@ const openCreateSceneDialog = async (record: TemplateCardRecord) => {
   }
   // 弹窗按打开瞬间的发布版和能力构造，列表刷新不能悄悄放开另一版本的能力。
   sceneCreationTemplate.value = { id: record.id, sceneId: templateSceneId, description: record.description,
-    saveScope, templateVersionNo, lightingGisVerified: canCreateLightingGis(record),
+    saveScope, templateVersionNo, lightingLabel: lighting ? getLightingTemplateLabel(record) : undefined,
+    lightingGisVerified: canCreateLightingGis(record),
     allowQuarterTurn: canCreateLightingGis(record, 90) }
   creationHeading.value = 0
   sceneCreationName.value = `${record.name}实例`.slice(0, 100)
@@ -1099,3 +1100,14 @@ const removeTemplate = async (record: TemplateCardRecord) => {
   await getList()
 }
 </script>
+
+<style scoped>
+/* 上线状态位于封面右上角，左下角的光照组合和暂停提示可使用整行。 */
+.manage-scene-card__type.manage-template-card__lighting {
+  max-width: calc(100% - 20px);
+  height: auto;
+  min-height: 20px;
+  line-height: 16px;
+  white-space: normal;
+}
+</style>

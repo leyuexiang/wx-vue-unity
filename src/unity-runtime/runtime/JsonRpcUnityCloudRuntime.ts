@@ -35,6 +35,13 @@ export type UnityCameraAction =
   | { action: 'stop'; rewind?: boolean }
   | { action: 'visit'; waypoint: GeoCameraPathWaypoint }
 
+interface PendingScene {
+  sceneId: string
+  sceneGeneration: number
+  candidates?: UnityRuntimeEventMap['streamingCandidates']
+  loaded?: UnityRuntimeEventMap['sceneLoaded']
+}
+
 export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
   /** 只使用当次握手结果，禁止按浏览器环境猜测远端构建平台。 */
   platform?: UnitySessionInitializeResponse['platform']
@@ -123,8 +130,8 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
 
   private sceneId = ''
   private sceneGeneration = 0
-  /** 若候选事件先于载入回执抵达，以播放器主动发送的较新候选为准。 */
-  private streamingEventGeneration = 0
+  private latestGeneration = 0
+  private pendingScene?: PendingScene
   private sequence = 0
   private weatherRetryEnvelope: ReturnType<JsonRpcUnityCloudRuntime['envelope']> | null = null
   private readonly sessionId = randomId()
@@ -209,7 +216,11 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
   async loadScene(scene: SceneDefinition, options?: { publicationStreaming?: true }): Promise<void> {
     this.weather.suspend()
     const queuedRevision = this.weather.currentRevision
-    return this.schedule(async () => { try { await this.loadSceneCore(scene, queuedRevision, options) } finally { if (this.capabilities?.features['weather.enviro3']) this.weather.resume() } })
+    return this.schedule(async () => {
+      this.weather.suspend()
+      try { await this.loadSceneCore(scene, queuedRevision, options) }
+      finally { if (this.sceneId && this.capabilities?.features['weather.enviro3']) this.weather.resume() }
+    })
   }
   private async loadSceneCore(scene: SceneDefinition, queuedRevision: number, options?: { publicationStreaming?: true }): Promise<void> {
     // 必须在切换场景代次、天气和发送草稿之前校验，避免旧端忽略光照后显示错误画面。
@@ -221,7 +232,7 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
       }
       const capability = this.capabilities?.lighting
       if (capability?.pluginVersion !== 1) {
-        throw new Error(`${platform} 播放器光照插件版本不兼容（${capability?.pluginVersion ?? '未提供'}），需要版本 1`)
+        throw new Error(`${platform} 播放器光照插件版本不兼容（${capability?.pluginVersion ?? '未提供'}），需要版本 1，请更新播放器`)
       }
       if (!Array.isArray(capability.lightmapsModes) || !capability.lightmapsModes.includes(lighting.lightmapsMode)) {
         throw new Error(`${platform} 播放器不支持光照模式 ${lighting.lightmapsMode}`)
@@ -229,7 +240,7 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
       if (!validLightingRequirements(lighting)) throw new Error('光照模式与能力组合无效')
       const missing = lighting.requiredCapabilities.find(key =>
         !Array.isArray(capability.supportedCapabilities) || !capability.supportedCapabilities.includes(key))
-      if (missing) throw new Error(`${platform} 播放器缺少光照能力 ${missing}`)
+      if (missing) throw new Error(`${platform} 播放器缺少光照能力 ${missing}，请更新播放器`)
       const profiles = capability.supportedProfiles
       const geo = scene.type === 'gis'
       const supported = profiles === undefined
@@ -240,7 +251,7 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
             profile.geoHeadingDegrees.includes(lighting.headingDegrees) : profile.local))
       if (!supported) {
         const scope = geo ? `地理光照朝向 ${lighting.headingDegrees ?? '未知'}°` : '本地光照'
-        throw new Error(`${platform} 播放器未验证${scope}与能力组合 ${lighting.requiredCapabilities.join('、')}，已停止加载`)
+        throw new Error(`${platform} 播放器未验证${scope}与能力组合 ${lighting.requiredCapabilities.join('、')}，已停止加载，请更新播放器`)
       }
     }
     if (this.capabilities?.features['scene.loadDraft'] === false) throw new Error('当前 Unity 播放器尚未支持网页场景对象加载，请更新播放器')
@@ -248,12 +259,9 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
       throw new Error(`当前 Unity 播放器不支持 ${scene.type} 场景，请更新对应端的播放器`)
     }
     const changedScene = this.sceneId !== scene.id
-    if (changedScene) this.weather.reset()
-    this.sceneId = scene.id
-    this.weatherRetryEnvelope = null
-    const weatherRevision = changedScene || this.weather.currentRevision === queuedRevision
-      ? this.weather.set((scene.settings.weather as RuntimeWeatherConfig | null) ?? null, false) : this.weather.currentRevision
-    this.sceneGeneration += 1
+    const proposed = this.weather.prepare((scene.settings.weather as RuntimeWeatherConfig | null) ?? null,
+      changedScene, queuedRevision)
+    const { weather, weatherRevision } = proposed
     // Unity 只接收三维投影；二维组件和业务设置继续由 Web 保存，减少通道负载。
     const snapshot: UnitySceneSnapshotDto = {
       sceneId: scene.id,
@@ -265,17 +273,32 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
       ...(options?.publicationStreaming ? { publicationStreaming: true } : {}),
       ...(this.capabilities?.features['vegetation.instanced']
         ? { vegetation: (scene.settings.vegetation as VegetationSystemDefinition | null) ?? null } : {}),
-      ...(this.capabilities?.features['weather.enviro3'] ? { environment: { weather: this.weather.config, weatherRevision } } : {}),
+      ...(this.capabilities?.features['weather.enviro3'] ? { environment: { weather, weatherRevision } } : {}),
       ...(scene.geospatial ? { geospatial: scene.geospatial } : {}),
       ...(scene.streaming ? { streaming: scene.streaming } : {}),
       ...(scene.camera && this.capabilities?.features['camera.control'] ? { camera: scene.camera } : {}),
     }
-    const response = await this.send<UnitySceneSnapshotDto, { weatherState?: WeatherState; streamingCandidates?: string[] }>('editor.v1.scene.loadDraft', snapshot)
-    this.assertSuccess(response)
-    if (this.capabilities?.features['weather.enviro3'] && response.payload?.weatherState?.acceptedRevision === weatherRevision) this.weather.acknowledge(weatherRevision, response.payload.weatherState)
-    if (options?.publicationStreaming && this.streamingEventGeneration !== this.sceneGeneration &&
-      Array.isArray(response.payload?.streamingCandidates)) {
-      this.emit('streamingCandidates', { instanceIds: response.payload.streamingCandidates })
+    // 只提交得到播放器确认的身份。失败的代次也已消费，下一次请求不能复用。
+    const candidate: PendingScene = { sceneId: scene.id, sceneGeneration: ++this.latestGeneration }
+    this.pendingScene = candidate
+    try {
+      const response = await this.send<UnitySceneSnapshotDto, { weatherState?: WeatherState; streamingCandidates?: string[] }>(
+        'editor.v1.scene.loadDraft', snapshot, candidate,
+      )
+      this.assertSuccess(response)
+      this.sceneId = candidate.sceneId
+      this.sceneGeneration = candidate.sceneGeneration
+      this.weatherRetryEnvelope = null
+      proposed.commit()
+      if (this.capabilities?.features['weather.enviro3'] && response.payload?.weatherState?.acceptedRevision === weatherRevision)
+        this.weather.acknowledge(weatherRevision, response.payload.weatherState)
+      if (candidate.loaded) this.emit('sceneLoaded', candidate.loaded)
+      if (options?.publicationStreaming) {
+        const ids = candidate.candidates?.instanceIds ?? response.payload?.streamingCandidates
+        if (Array.isArray(ids)) this.emit('streamingCandidates', { instanceIds: ids })
+      }
+    } finally {
+      this.pendingScene = undefined
     }
   }
 
@@ -314,11 +337,21 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
     return this.schedule(() => this.clearSceneCore())
   }
   private async clearSceneCore(): Promise<void> {
-    this.weather.suspend(); this.weather.reset()
-    // 清场也开启新代次，使尚未结束的加载和主动事件立即过期。
-    this.sceneGeneration += 1
-    const response = await this.send<Record<string, never>, unknown>('editor.v1.scene.clear', {})
-    this.assertSuccess(response)
+    this.weather.suspend()
+    const candidate = { sceneId: this.sceneId, sceneGeneration: ++this.latestGeneration }
+    this.pendingScene = candidate
+    try {
+      const response = await this.send<Record<string, never>, unknown>('editor.v1.scene.clear', {}, candidate)
+      this.assertSuccess(response)
+      this.sceneGeneration = candidate.sceneGeneration
+      this.weatherRetryEnvelope = null
+      this.weather.reset()
+    } catch (error) {
+      if (this.capabilities?.features['weather.enviro3']) this.weather.resume()
+      throw error
+    } finally {
+      this.pendingScene = undefined
+    }
   }
 
   async createObject(object: SceneObject): Promise<void> {
@@ -408,38 +441,43 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
         if (this.acceptEvent(event)) this.emit('transformCommitted', event.payload)
       }),
       this.transport.subscribe<UnityRuntimeEventMap['sceneProgress']>('editor.v1.scene.progress', (event) => {
-        if (this.acceptEvent(event)) this.emit('sceneProgress', event.payload)
+        if (this.acceptEvent(event) || (this.pendingScene && this.acceptEvent(event, this.pendingScene)))
+          this.emit('sceneProgress', event.payload)
       }),
       this.transport.subscribe<UnityRuntimeEventMap['sceneLoaded']>('editor.v1.scene.loaded', (event) => {
-        if (this.acceptEvent(event)) this.emit('sceneLoaded', event.payload)
+        if (this.pendingScene && this.acceptEvent(event, this.pendingScene)) this.pendingScene.loaded = event.payload
+        else if (this.acceptEvent(event)) this.emit('sceneLoaded', event.payload)
       }),
       this.transport.subscribe<UnityRuntimeEventMap['streamingCandidates']>('editor.v1.scene.streamingCandidates', (event) => {
-        if (!this.acceptEvent(event) || !Array.isArray(event.payload?.instanceIds)) return
-        this.streamingEventGeneration = event.sceneGeneration
-        this.emit('streamingCandidates', event.payload)
+        if (!Array.isArray(event.payload?.instanceIds)) return
+        if (this.pendingScene && this.acceptEvent(event, this.pendingScene)) this.pendingScene.candidates = event.payload
+        else if (this.acceptEvent(event)) this.emit('streamingCandidates', event.payload)
       }),
       this.transport.subscribe<UnityRuntimeEventMap['sceneFailed']>('editor.v1.scene.failed', (event) => {
-        if (this.acceptEvent(event)) this.emit('sceneFailed', event.payload)
+        if (this.acceptEvent(event) || (this.pendingScene && this.acceptEvent(event, this.pendingScene)))
+          this.emit('sceneFailed', event.payload)
       }),
       this.transport.subscribe<UnityRuntimeEventMap['runtimeError']>('editor.v1.runtime.error', (event) => {
-        if (this.acceptEvent(event)) this.emit('runtimeError', event.payload)
+        if (this.acceptEvent(event) || (this.pendingScene && this.acceptEvent(event, this.pendingScene)))
+          this.emit('runtimeError', event.payload)
       }),
     )
   }
 
-  private acceptEvent(event: { protocolVersion: number; sessionId: string; sceneId: string; sceneGeneration: number }): boolean {
+  private acceptEvent(event: { protocolVersion: number; sessionId: string; sceneId: string; sceneGeneration: number },
+    scene?: { sceneId: string; sceneGeneration: number }): boolean {
     return event.protocolVersion === UNITY_EDITOR_PROTOCOL_VERSION &&
       event.sessionId === this.sessionId &&
-      event.sceneId === this.sceneId &&
-      event.sceneGeneration === this.sceneGeneration
+      event.sceneId === (scene?.sceneId ?? this.sceneId) &&
+      event.sceneGeneration === (scene?.sceneGeneration ?? this.sceneGeneration)
   }
 
-  private envelope<T>(payload: T) {
+  private envelope<T>(payload: T, scene?: { sceneId: string; sceneGeneration: number }) {
     return {
       protocolVersion: UNITY_EDITOR_PROTOCOL_VERSION,
       sessionId: this.sessionId,
-      sceneId: this.sceneId,
-      sceneGeneration: this.sceneGeneration,
+      sceneId: scene?.sceneId ?? this.sceneId,
+      sceneGeneration: scene?.sceneGeneration ?? this.sceneGeneration,
       requestId: randomId(),
       clientSequence: ++this.sequence,
       payload,
@@ -449,15 +487,17 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
   private async send<TRequest, TResponse>(
     method: Parameters<UnityTransport['request']>[0],
     payload: TRequest,
+    candidate?: { sceneId: string; sceneGeneration: number },
   ) {
     const isWeather = method === 'editor.v1.weather.apply'
     const retry = this.weatherRetryEnvelope
     const envelope = isWeather && retry && this.acceptEvent(retry) && JSON.stringify(retry.payload) === JSON.stringify(payload)
-      ? retry as ReturnType<typeof this.envelope<TRequest>> : this.envelope(payload)
+      ? retry as ReturnType<typeof this.envelope<TRequest>> : this.envelope(payload, candidate)
     if (isWeather) this.weatherRetryEnvelope = envelope
     const response = await this.transport.request<TRequest, TResponse>(method, envelope)
     if (isWeather && this.weatherRetryEnvelope === envelope) this.weatherRetryEnvelope = null
-    if (method !== 'editor.v1.session.initialize' && !this.acceptEvent(envelope)) throw new Error('Unity 响应已属于过期场景')
+    if (method !== 'editor.v1.session.initialize' && (candidate && this.pendingScene !== candidate || !this.acceptEvent(envelope, candidate)))
+      throw new Error('Unity 响应已属于过期场景')
     if (response.protocolVersion !== UNITY_EDITOR_PROTOCOL_VERSION) {
       throw new Error(`Unity 响应协议版本不兼容：${response.protocolVersion}`)
     }

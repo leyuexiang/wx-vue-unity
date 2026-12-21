@@ -31,6 +31,29 @@ describe('weather complete snapshot queue', () => {
     expect(q.pending).toBe(true)
     resolve(state(3, next)); await tick(); expect(q.pending).toBe(false); q.dispose()
   })
+  it('同场景重载期间的天气编辑只推进一次，不用候选快照覆盖最新目标', () => {
+    const q = new WeatherSyncQueue(vi.fn())
+    const start = createDefaultEnviroWeatherConfig()
+    q.set(start, false)
+    const proposal = q.prepare(start, false, 1)
+    const next = { ...start, presetId: 'rain' }
+    q.set(next, false)
+    proposal.commit()
+    q.acknowledge(1, state(1, start))
+    expect(q.currentRevision).toBe(2)
+    expect(q.config).toEqual(next)
+    expect(q.pending).toBe(true)
+
+    const different = q.prepare(start, false, 2)
+    q.set(null, false)
+    different.commit()
+    q.acknowledge(different.weatherRevision, state(different.weatherRevision, start))
+    expect(q.currentRevision).toBe(different.weatherRevision + 1)
+    expect(q.config).toBeNull()
+    expect(q.pending).toBe(true)
+    q.dispose()
+  })
+
   it('isolates late acknowledgements/events after scene reset and cancels unsent work on dispose', async () => {
     vi.useFakeTimers()
     let resolve!: (value: WeatherState) => void
@@ -64,6 +87,29 @@ function transport(weather: boolean) {
   return { t, request, events }
 }
 describe('weather editor.v1 contract', () => {
+  it('候选加载失败后保留旧场景的编号、代次、天气与事件，重试不复用失败代次', async () => {
+    vi.useFakeTimers()
+    const { t, request } = transport(true)
+    const runtime = new JsonRpcUnityCloudRuntime(t)
+    await runtime.connect()
+    const old = createEmptyScene('old')
+    old.settings.weather = createDefaultEnviroWeatherConfig()
+    await runtime.loadScene(old)
+    const state = runtime.weather.state
+    const previous = runtime.weather.currentRevision
+    request.mockRejectedValueOnce(new Error('探针包摘要错误'))
+    await expect(runtime.loadScene(createEmptyScene('candidate'))).rejects.toThrow('探针包摘要错误')
+    expect(runtime.weather.state).toEqual(state)
+    expect(runtime.weather.currentRevision).toBe(previous)
+    expect(runtime.weather.config).toEqual(old.settings.weather)
+    runtime.setSelection('object-1')
+    expect(t.notify).toHaveBeenCalledWith('editor.v1.selection.set', expect.objectContaining({ sceneId: 'old', sceneGeneration: 1 }))
+    await runtime.loadScene(createEmptyScene('retry'))
+    expect(request.mock.calls.at(-1)?.[1]).toMatchObject({ sceneId: 'retry', sceneGeneration: 3 })
+    expect(runtime.weather.config).toBeNull()
+    await runtime.disconnect()
+  })
+
   it('reconnects a fresh protocol session over the same Web player without quitting it', async () => {
     vi.useFakeTimers(); const { t, request } = transport(true)
     const first = new JsonRpcUnityCloudRuntime(t); await first.connect(); await first.loadScene(createEmptyScene('main'))

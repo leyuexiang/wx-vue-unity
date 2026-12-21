@@ -24,6 +24,29 @@ export class WeatherSyncQueue {
     this.epoch++; this.cancelTimer(); this.target = null; this.revision = 0; this.accepted = -1
     this.state = null; this.error = ''; this.failed = false; this.changed()
   }
+  /** 计算待加载场景将使用的天气修订，先保留当前画面的状态和未确认编辑。 */
+  prepare(config: RuntimeWeatherConfig | null, changedScene: boolean, queuedRevision: number) {
+    const revision = this.revision
+    const weather = structuredClone(!changedScene && revision !== queuedRevision ? this.target : config)
+    const initial = changedScene ? null : this.target
+    const weatherRevision = (changedScene ? 0 : revision) + Number(JSON.stringify(weather) !== JSON.stringify(initial))
+    return {
+      weather,
+      weatherRevision,
+      commit: () => {
+        if (!changedScene && this.revision !== revision) {
+          // 重载期间发生编辑，保留最新目标。只有配置不同且修订冲突时才需要另占一个编号。
+          if (this.revision === weatherRevision && JSON.stringify(this.target) !== JSON.stringify(weather)) {
+            this.revision++
+            this.changed()
+          }
+          return
+        }
+        if (changedScene) this.reset()
+        this.set(weather, false)
+      },
+    }
+  }
   set(config: RuntimeWeatherConfig | null, schedule = true) {
     const next = structuredClone(config)
     if (JSON.stringify(next) !== JSON.stringify(this.target)) { this.target = next; this.revision++; this.failed = false; this.error = '' }
