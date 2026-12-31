@@ -1,3 +1,4 @@
+import { composePointDelivery, hasPointSource, type PointDelivery, type PointStatus } from '@/scene-platform/core/pointData'
 import type { Dataset } from '@/types/threeScene'
 import type {
   ComponentDataBindingRule,
@@ -57,6 +58,8 @@ type IotStateTask = {
   signature: string
   domain?: 'twoD'
   widgetEntry?: WidgetPreviewRemoteEntry
+  /** 同一图层可由多个物联网请求提供不同列，按请求编号回填。 */
+  pointRequestId?: string
   objectId: string
   deviceId: string
   pointCode: string
@@ -123,6 +126,9 @@ export interface SceneDataPollingRuntimeOptions {
   >
   /** 三维对象使用领域快照读取，因而同一逻辑可覆盖本地三维和地理信息系统场景。 */
   getSceneObjects?: () => readonly SceneObject[]
+  /** 集合独立交付，绝不把第一行当成图层变换。 */
+  applyPointRows?: (id: string, delivery: PointDelivery) => Promise<void>
+  onPointStatus?: (id: string, status?: PointStatus) => void
   /** 只把数据结果写入当前 Runtime，不修改编辑场景 Store 和持久化快照。 */
   applySceneObject?: (object: SceneObject, options?: { runtimeOnly?: boolean }) => void | Promise<void>
 }
@@ -254,6 +260,8 @@ export class SceneDataPollingRuntime {
   private readonly objectPresentationSignatures = new Map<string, string>()
   private readonly staticWidgetSignatures = new Map<string, string>()
   private readonly staticObjectSignatures = new Map<string, string>()
+  // 只合并当前实例已经返回的请求。配置中留存的列名、测试响应不代表本轮数据已就绪。
+  private readonly pointOwners = new Map<string, { requests: Set<string>; ready: Set<string>; delivery?: symbol }>()
   private readonly runtimeObjectSnapshots = new Map<string, SceneObject>()
   /** 参数覆盖属于运行态；二维持久化配置不变，避免其监听器重启全部请求。 */
   private readonly widgetRequestOverrides = new Map<string, ComponentDataConfig>()
@@ -296,6 +304,7 @@ export class SceneDataPollingRuntime {
     }
     const generation = this.generation
     const sceneObjects = [...(this.options.getSceneObjects?.() ?? [])]
+    const pointUpdates: Promise<void>[] = []
     const objectSources = new Map(sceneObjects.map((object) => [object.id, object]))
     const objectIds = new Set(objectSources.keys())
     // 合并持久化输入和已有运行态；新增模型不能把既有模型恢复成保存时的默认参数。
@@ -321,12 +330,27 @@ export class SceneDataPollingRuntime {
         ...(keepPresentation ? { visible: previous.visible, transform: previous.transform } : {}),
         metadata: { ...object.metadata, ...(merged ? { dataConfig: merged.config } : {}) },
       })
+      if (object.component?.componentId === 'point') {
+        const requests = new Set(getDataConfigRequests(source)
+          .filter(item => item.bindings.some(hasPointSource)).map(item => item.id))
+        const old = this.pointOwners.get(object.id)
+        const previousInputs = this.sourceSignatures.get(key)
+        const unchanged = (id: string) => previousInputs?.get(id) === merged?.signatures.get(id)
+        if (!old || old.requests.size !== requests.size || [...requests].some(id => !old.requests.has(id) || !unchanged(id))) {
+          const ready = new Set([...requests].filter(id => unchanged(id) && old?.ready.has(id)))
+          this.pointOwners.set(object.id, { requests, ready })
+          // 删除请求时其它请求不会重新执行，立即用保留的快照重算。最后一条解绑则发送空集合。
+          if (old?.requests.size && requests.size === ready.size)
+            pointUpdates.push(this.flushPointRows(object.id, merged?.config, generation))
+        }
+      }
       if (merged) this.sourceSignatures.set(key, merged.signatures)
       else this.sourceSignatures.delete(key)
       this.objectPresentationSignatures.set(object.id, presentation)
     }
     for (const id of this.runtimeObjectSnapshots.keys()) {
       if (objectIds.has(id)) continue
+      if (this.pointOwners.delete(id)) this.options.onPointStatus?.(id)
       this.runtimeObjectSnapshots.delete(id)
       this.objectPresentationSignatures.delete(id)
       this.sourceSignatures.delete(`object:${id}`)
@@ -356,7 +380,8 @@ export class SceneDataPollingRuntime {
       )
       const signature = JSON.stringify(
         getDataConfigRequests(config)
-          .filter((item) => item.request.type === 'static')
+          .filter((item) => item.request.type === 'static' ||
+            (object.component?.componentId === 'point' && item.request.type === 'dataset'))
           .map((item) => [item.id, requestInputSignature(item)]),
       )
       const changed = this.staticObjectSignatures.get(object.id) !== signature
@@ -489,7 +514,7 @@ export class SceneDataPollingRuntime {
     }
     this.recordPaginationRuntime.start()
     // 首轮只执行新增或自身输入变化的任务，同时登记目标就绪屏障供后续配置动作等待。
-    const work: Promise<unknown>[] = [staticWork, ...iotStateWork]
+    const work: Promise<unknown>[] = [staticWork, ...pointUpdates, ...iotStateWork]
     for (const entry of created) {
       if (entry.requestType === 'public') continue
       const task = this.tasks.get(this.getEntryKey(entry))!
@@ -560,6 +585,8 @@ export class SceneDataPollingRuntime {
     this.objectPresentationSignatures.clear()
     this.staticWidgetSignatures.clear()
     this.staticObjectSignatures.clear()
+    for (const id of this.pointOwners.keys()) this.options.onPointStatus?.(id)
+    this.pointOwners.clear()
     this.runtimeObjectSnapshots.clear()
     this.loadedQuizWidgetIds.clear()
     this.widgetRequestOverrides.clear()
@@ -621,6 +648,24 @@ export class SceneDataPollingRuntime {
     const context = this.options.getRuntimeContext?.()
     if (!(context?.publicPreview && !this.options.getIotPublicationAccess?.())) {
       for (const object of sceneObjects) {
+        if (object.component?.componentId === 'point') {
+          // 与看板共用授权、订阅和查询通道。不能将点位的映射误用为场景根变换。
+          for (const item of getDataConfigRequests(this.getSceneObjectDataConfig(object.id))) {
+            if (item.request.type !== 'adapter' || !item.bindings.some(hasPointSource)) continue
+            const request = item.request.config as { adapterId?: string; config?: unknown }
+            if (request.adapterId !== 'iot-state') continue
+            const config = getDataSourceAdapter(request.adapterId)?.normalizeConfig(request.config)
+            if (!config) continue
+            candidates.push({
+              key: JSON.stringify(['threeD', object.id, item.id]),
+              signature: JSON.stringify([requestInputSignature(item), context, this.options.getIotPublicationAccess?.()?.publicationId]),
+              objectId: object.id, pointRequestId: item.id, bindings: item.bindings,
+              deviceId: config.deviceId, pointCode: config.pointCode,
+              intervalMs: Math.max(1000, config.pollIntervalSeconds * 1000), delivery: config.delivery,
+            })
+          }
+          continue
+        }
         const binding = this.getIotStateBinding(object)
         if (!binding) continue
         candidates.push({ ...binding, objectId: object.id, key: JSON.stringify(['threeD', object.id]), signature: JSON.stringify([binding, context, this.options.getIotPublicationAccess?.()?.publicationId]) })
@@ -702,6 +747,7 @@ export class SceneDataPollingRuntime {
         await this.executeIotStateTask(task, generation)
       } else if (this.running && generation === this.generation && this.iotStateTasks.get(task.key) === task) {
         appLogger.error('SceneDataPollingRuntime', `物联网实时订阅失败 (${task.objectId})`, error)
+        if (task.pointRequestId) this.pointFailure(task.objectId, new Error('物联网实时订阅失败，正在重试'))
         // 后端只授权已保存修订，面板提交到保存完成之间可能暂时被拒绝；完成后自动重新确认。
         const delay = Math.min(30000, 1000 * 2 ** Math.min(task.subscribeRetryAttempt ?? 0, 5))
         task.subscribeRetryAttempt = (task.subscribeRetryAttempt ?? 0) + 1
@@ -731,7 +777,11 @@ export class SceneDataPollingRuntime {
       if (!snapshot || !this.running || generation !== this.generation || this.iotStateTasks.get(task.key) !== task) return
       await this.applyIotSnapshot(task, snapshot, generation)
     } catch (error) {
-      if (generation === this.generation) appLogger.error('SceneDataPollingRuntime', `物联网状态查询失败 (${task.objectId})`, error)
+      // 切换或删除请求后，迟到的错误也不能覆盖新请求的成功状态。
+      if (generation === this.generation && this.iotStateTasks.get(task.key) === task) {
+        appLogger.error('SceneDataPollingRuntime', `物联网状态查询失败 (${task.objectId})`, error)
+        if (task.pointRequestId) this.pointFailure(task.objectId, new Error('物联网状态查询失败'))
+      }
     } finally {
       task.running = false
     }
@@ -754,6 +804,10 @@ export class SceneDataPollingRuntime {
     const object = this.getSceneObject(task.objectId)
     if (!object) return
     const row = { ...snapshot, value: snapshot.value, [snapshot.pointCode]: snapshot.value }
+    if (task.pointRequestId) {
+      await this.applyObjectRows(task.objectId, task.pointRequestId, [row], Object.keys(row), generation)
+      return
+    }
     const nextObject = applySceneObjectBindings(object, task.bindings, row)
     this.runtimeObjectSnapshots.set(task.objectId, nextObject)
     if (nextObject !== object) await this.options.applySceneObject?.(nextObject, { runtimeOnly: true })
@@ -911,6 +965,7 @@ export class SceneDataPollingRuntime {
       )
       if (!dataConfig) return []
       return getDataConfigRequests(dataConfig).flatMap((item) => {
+        if (object.component?.componentId === 'point' && !item.bindings.some(hasPointSource)) return []
         if (item.request.type !== 'ajax' && item.request.type !== 'public') return []
         const itemConfig = createSingleRequestConfig(dataConfig, item.id)
         if (!itemConfig) return []
@@ -943,9 +998,27 @@ export class SceneDataPollingRuntime {
       )
       if (!dataConfig) return []
       return getDataConfigRequests(dataConfig).flatMap((item) => {
-        if (item.request.type !== 'static') return []
+        const point = object.component?.componentId === 'point'
+        if (item.request.type !== 'static' && !(point && item.request.type === 'dataset')) return []
         const itemConfig = createSingleRequestConfig(dataConfig, item.id)
         if (!itemConfig) return []
+        if (point) {
+          const owner = this.pointOwners.get(object.id)
+          if (!owner?.requests.has(item.id) || owner.ready.has(item.id)) return []
+          try {
+            const raw = (item.request.config as { data?: unknown }).data
+            // 数据集沿用看板的已加载快照。只有字段定义时不能视作用户主动清空点位。
+            if (item.request.type === 'dataset' && !item.dataset.source.length)
+              throw new Error('数据集暂无行数据，请检查数据集快照')
+            const resolved = item.request.type === 'dataset'
+              ? resolveComponentData(itemConfig, this.options.getDatasets?.() ?? [], this.options.getPublicRequests())
+              : transformRequestPayloadToRows(raw, item.extractor?.resultPath, item.filterFn, true)
+            return [this.applyObjectRows(object.id, item.id, resolved.source, resolved.dimensions, generation)]
+          } catch (error) {
+            this.pointFailure(object.id, error)
+            return []
+          }
+        }
         const resolved = resolveComponentData(itemConfig)
         return [
           this.applyObjectRows(
@@ -1079,6 +1152,7 @@ export class SceneDataPollingRuntime {
         generation,
       )
     } catch (error) {
+      if (isCurrent() && entry.kind === 'object') this.pointFailure(entry.targetId, error)
       if (isCurrent() && isQuizWidgetEntry(owner.entry)) {
         setQuizRuntimeStatus(owner.entry.target.id, 'error', '题库请求失败，请检查网络或接口配置。')
       }
@@ -1172,6 +1246,7 @@ export class SceneDataPollingRuntime {
               rawPayload,
               itemConfig.extractor?.resultPath,
               itemConfig.filterFn,
+              entry.kind === 'object' && this.pointOwners.has(entry.targetId),
             )
             if (entry.kind === 'widget') {
               if (isQuizWidgetEntry(entry)) {
@@ -1194,6 +1269,7 @@ export class SceneDataPollingRuntime {
               )
             }
           } catch (error) {
+            if (isCurrent(owner) && entry.kind === 'object') this.pointFailure(entry.targetId, error)
             if (isQuizWidgetEntry(entry) && !this.loadedQuizWidgetIds.has(entry.target.id)) {
               setQuizRuntimeStatus(
                 entry.target.id,
@@ -1208,6 +1284,7 @@ export class SceneDataPollingRuntime {
     } catch (error) {
       owners.forEach((owner) => {
         const entry = owner.entry
+        if (isCurrent(owner) && entry.kind === 'object') this.pointFailure(entry.targetId, error)
         if (
           isCurrent(owner) &&
           isQuizWidgetEntry(entry) &&
@@ -1236,6 +1313,29 @@ export class SceneDataPollingRuntime {
     setQuizRuntimeStatus(target.id, 'error', result.error || '题库格式不正确，请检查接口返回字段。')
   }
 
+  private pointFailure(id: string, error: unknown) {
+    if (!this.pointOwners.has(id)) return
+    this.options.onPointStatus?.(id, { error: error instanceof Error ? error.message : '点位请求失败' })
+  }
+
+  /** 只在所有已映射请求都就绪后交付完整集合，后续单列刷新沿用其它请求的最新结果。 */
+  private async flushPointRows(id: string, config: ComponentDataConfig | undefined, generation: number) {
+    const owner = this.pointOwners.get(id)
+    if (!owner || owner.ready.size !== owner.requests.size) return
+    const delivery = Symbol()
+    owner.delivery = delivery
+    const isCurrent = () => this.generation === generation && this.pointOwners.get(id) === owner && owner.delivery === delivery
+    try {
+      if (!this.options.applyPointRows) throw new Error('当前播放器不支持点位集合')
+      const { source, bindings } = composePointDelivery(getDataConfigRequests(config).filter(item => owner.requests.has(item.id)))
+      await this.options.applyPointRows(id, { source, bindings, isCurrent })
+      if (!isCurrent()) return
+      this.options.onPointStatus?.(id, { count: source.length })
+    } catch (error) {
+      if (isCurrent()) this.pointFailure(id, error)
+    }
+  }
+
   private async applyObjectRows(
     objectId: string,
     requestId: string,
@@ -1248,6 +1348,19 @@ export class SceneDataPollingRuntime {
     const dataConfig = this.getSceneObjectDataConfig(objectId)
     const itemConfig = dataConfig && createSingleRequestConfig(dataConfig, requestId)
     if (!currentObject || !dataConfig || !itemConfig) return
+    if (currentObject.component?.componentId === 'point') {
+      const owner = this.pointOwners.get(objectId)
+      if (!owner?.requests.has(requestId)) return
+      // 单项配置与本次运行快照共用该请求的数据集。写回完整列表，避免丢失其它请求或并发响应。
+      itemConfig.dataset.source = source
+      itemConfig.dataset.dimensions = dimensions
+      this.runtimeObjectSnapshots.set(objectId, {
+        ...currentObject, metadata: { ...currentObject.metadata, dataConfig },
+      })
+      owner.ready.add(requestId)
+      await this.flushPointRows(objectId, dataConfig, generation)
+      return
+    }
     const nextDataConfig = structuredClone(dataConfig)
     const nextItem = getDataConfigRequests(nextDataConfig).find((item) => item.id === requestId)
     if (nextItem) {

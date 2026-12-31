@@ -4,6 +4,8 @@ import type { UnityInteractionActionDto } from '@/unity-runtime/protocol/types'
 import type { SceneObjectInteractionEvent } from '@/scene-platform/runtime/sceneRuntime'
 
 export interface UnityRuntimeEventMap {
+  /** 经租约和顺序检查后的组件通知。 */
+  componentEvent: import('@/scene-platform/core/pointRuntime').PointRuntimeNotification
   selectionChanged: { instanceId: string | null }
   objectInteraction: Omit<SceneObjectInteractionEvent, 'objectId'> & { instanceId: string }
   transformPreview: { instanceId: string; transform: SceneTransform }

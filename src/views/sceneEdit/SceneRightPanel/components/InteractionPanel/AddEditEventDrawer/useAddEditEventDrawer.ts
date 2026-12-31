@@ -1,3 +1,4 @@
+import { pointRuntimeSourceOptions } from '@/scene-platform/core/pointRuntime'
 import { cloneDeep } from 'lodash-es'
 import {
   getWidgetDataConfigById,
@@ -495,7 +496,14 @@ export const useAddEditEventDrawer = (props: Props) => {
           objectId,
           legacyDataConfig: getSceneObjectDataConfigByUuid(objectTargetId),
         })
-    parameterSourceOptions.value[action.id] = buildParameterSourceOptions(config)
+    // 默认来源或显式选择当前 Point 都可读取本次载荷；其他来源不能借用当前事件。
+    const currentObjectId = resolveSceneObjectId(store.currentTransformMaterialUuid)
+    const isPoint = !useWidget && objectId === currentObjectId && objectId &&
+      getScenePlatformStore()?.getObject(objectId)?.component?.componentId === 'point'
+    parameterSourceOptions.value[action.id] = [
+      ...buildParameterSourceOptions(config),
+      ...(isPoint ? pointRuntimeSourceOptions(props.panelType !== SCENE_PANEL_ENUM.Status) : []),
+    ]
   }
 
   /** 已迁移对象使用稳定 SceneObject.id；未建立映射时返回 null 并保留旧对象兜底。 */

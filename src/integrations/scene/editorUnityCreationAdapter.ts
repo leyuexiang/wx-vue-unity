@@ -61,12 +61,16 @@ export async function createEditorUnityObject(
   if (model.modelType === DRAG_MODEL_ENUM.FirstPerson && !context.host.getRuntime().capabilities.editing.firstPerson) {
     throw new Error('当前播放器需要更新后才能添加第一人称')
   }
+  const isComponent = model.modelType === DRAG_MODEL_ENUM.Component
+  if (isComponent && !context.host.getRuntime().capabilities.editing.component) {
+    throw new Error('当前播放器或 Lua 包不支持业务组件根节点，请更新播放器和脚本包')
+  }
   const isBillboard = model.modelType === DRAG_MODEL_ENUM.Image && model.componentKind === 'billboard'
   if (isBillboard && !context.host.getRuntime().capabilities.editing.billboard) {
     throw new Error('当前播放器需要更新后才能添加三维看板')
   }
   if (model.modelType !== DRAG_MODEL_ENUM.Model && model.modelType !== DRAG_MODEL_ENUM.CustomModel
-    && model.modelType !== DRAG_MODEL_ENUM.Geometry && model.modelType !== DRAG_MODEL_ENUM.FirstPerson && !isBillboard) {
+    && model.modelType !== DRAG_MODEL_ENUM.Geometry && model.modelType !== DRAG_MODEL_ENUM.FirstPerson && !isBillboard && !isComponent) {
     throw new Error('当前渲染暂不支持拖入此类三维资源')
   }
   const { host } = context
@@ -87,7 +91,7 @@ export async function createEditorUnityObject(
   }
   if (!context.isActive() || store.getScene().id !== scene.id) return null
   // 从画布拖入几何体时要求命中地表，避免取点失败后把物体放到地图默认原点。
-  if (context.toRuntimeScreenPoint && !position && (scene.type === 'local3d' || model.modelType === DRAG_MODEL_ENUM.Geometry)) {
+  if (context.toRuntimeScreenPoint && !position && (scene.type === 'local3d' || isComponent || model.modelType === DRAG_MODEL_ENUM.Geometry)) {
     throw new Error('释放位置没有可用的地面落点，请拖到画面中的地面后重试')
   }
   const resolvedPosition = position && { longitude: position[0], latitude: position[1], height: position[2] }

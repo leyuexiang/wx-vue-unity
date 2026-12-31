@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, useTemplateRef } from 'vue'
 import { debounce } from 'lodash-es'
 import { ElMessage } from 'element-plus'
+import { useLuaComponentInputs } from '../useLuaComponentInputs'
 import type {
   AjaxRequestConfig,
   AdapterRequestConfig,
@@ -17,6 +18,7 @@ import { getDataConfigRequests, syncDataConfigRequestMirror } from '@/types/data
 import { CHART_AUTO_MEASURE_FIELD_LIMIT, isChartBindingRule } from '@/types/data-config'
 import {
   createEmptyRequestGlobalConfig,
+  getAllTargetFields,
   getDuplicateTargetFields,
   getOccupiedTargetFieldsBefore,
   getSceneObjectDataConfigByUuid,
@@ -632,7 +634,17 @@ export const useRightDataPanel = (options: UseRightDataPanelOptions = {}) => {
     )
   })
 
-  // 二维部件和三维实例复用扩展数据源，通信及生命周期由场景调度器统一管理。
+  // Lua 组件沿用三维看板的请求列表，字段从当前实例声明中读取，避免把局部位置写到根节点。
+  const luaObject = computed(() => selectionKind.value === 'object' && selectedSceneObject.value?.component
+    ? selectedSceneObject.value : null)
+  const luaInputs = useLuaComponentInputs(() => luaObject.value?.id)
+  const pointObject = computed(() => luaObject.value?.component?.componentId === 'point' ? luaObject.value : null)
+  const luaTargets = computed(() => (luaInputs.value?.dataInputs ?? []).flatMap(input =>
+    input.fields.map(field => ({
+      targetPath: `${input.id}.${field.id}`,
+      label: field.name + (field.required ? ' *' : ''),
+    })),
+  ))
   const requestTypeOptions = computed(() => ['object', 'widget'].includes(selectionKind.value)
     ? RIGHT_DATA_PANEL_REQUEST_TYPE_OPTIONS
     : RIGHT_DATA_PANEL_REQUEST_TYPE_OPTIONS.filter(item => item.value !== 'adapter'))
@@ -1068,6 +1080,12 @@ export const useRightDataPanel = (options: UseRightDataPanelOptions = {}) => {
    * 保存时由映射更新函数执行同一组件内的重复校验。
    */
   const objectManualBindingTargetOptions = computed(() => {
+    // 集合字段跨请求唯一，切换请求后也要排除后序已绑定目标。
+    if (pointObject.value || luaTargets.value.length) {
+      const others = getRequestItemsForTargetValidation().filter((_, i) => i !== activeRequestIndex.value)
+      const occupied = new Set(getAllTargetFields(others))
+      return luaTargets.value.filter(option => !occupied.has(option.targetPath))
+    }
     const occupied = getActiveRequestOccupiedTargetFields()
     return RIGHT_DATA_PANEL_OBJECT_BINDINGS.filter((option) => !occupied.has(option.targetPath))
   })
@@ -1112,7 +1130,15 @@ export const useRightDataPanel = (options: UseRightDataPanelOptions = {}) => {
       ElMessage.warning(`目标字段“${duplicateTargetFields.join('、')}”已被其它请求占用`)
       return
     }
-    return buildRightDataPanelPersistedConfig(prepared, requestItems.value)
+    const persisted = buildRightDataPanelPersistedConfig(prepared, requestItems.value)
+    // 请求测试结果只用于预览，保留列名供映射，场景只保存静态输入或请求定义。
+    if (luaObject.value) {
+      // 首项同时是根镜像。各请求按自身类型处理，不能用首项类型清空其它静态数据或数据集。
+      for (const item of persisted.requests ?? []) {
+        if (item.request.type !== 'static' && item.request.type !== 'dataset') item.dataset.source = []
+      }
+    }
+    return persisted
   }
   const persistConfig = () => {
     const config = preparePersistedConfig()
@@ -1459,6 +1485,10 @@ export const useRightDataPanel = (options: UseRightDataPanelOptions = {}) => {
       selectedChartComponent: selectedWidget.value?.component,
     })
     editableConfig.value = switchedResult.nextConfig
+    // 点位按整批快照下发，切换到数据集时不能将旧静态内容或接口预览当作当前表的行。
+    if (luaObject.value && requestType === 'dataset') {
+      editableConfig.value.dataset = { dimensions: [], source: [] }
+    }
     if (requestType === 'static') {
       staticJsonText.value = switchedResult.staticJsonText
     }
@@ -1577,6 +1607,9 @@ export const useRightDataPanel = (options: UseRightDataPanelOptions = {}) => {
     downloadCurrentJson,
   } = createRightDataPanelUiActions({
     editableConfig,
+    resetDatasetSnapshot: () => {
+      if (luaObject.value && editableConfig.value) editableConfig.value.dataset = { dimensions: [], source: [] }
+    },
     latestRequestRaw,
     setPublicRequestConfig: (config) => {
       publicRequestConfig.value = config
@@ -1745,6 +1778,9 @@ export const useRightDataPanel = (options: UseRightDataPanelOptions = {}) => {
     availableFields,
     dataContentDisplay,
     selectionKind,
+    pointObject,
+    luaInputs,
+    luaTargets,
     isChartWidgetSelection,
     isThreeMapSelection,
     isTableWidgetSelection,

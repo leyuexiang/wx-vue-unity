@@ -95,6 +95,24 @@ describe('二维编辑器数据配置监听', () => {
     expect(fixture.start).toHaveBeenCalledTimes(2)
   })
 
+  it('点位数据集新快照触发调度，接口结果镜像不反向重启', async () => {
+    await setup()
+    const object = fixture.scene.objects[0]!
+    Object.assign(object, { component: { componentId: 'point' } })
+    const request = (object.metadata!.dataConfig as ComponentDataConfig).requests![0]!
+    request.request = { type: 'dataset', config: { datasetProperty: null } }
+    const refresh = async () => { await nextTick(); await vi.advanceTimersByTimeAsync(10) }
+    await refresh()
+    request.dataset.source = [{ id: 'p1' }]
+    await refresh()
+    expect(fixture.start).toHaveBeenCalledTimes(3)
+    request.request = { type: 'public', config: { publicRequestId: 'a' } }
+    await refresh()
+    request.dataset.source = [{ id: 'p2' }]
+    await refresh()
+    expect(fixture.start).toHaveBeenCalledTimes(4)
+  })
+
   it('进入预览时等待相同配置已经开始的刷新，不重复创建请求任务', async () => {
     await setup()
     let complete!: () => void

@@ -15,8 +15,10 @@ function fixture(context: { after: (callback: () => void) => void }) {
     const directory = path.join(root, 'public', channel)
     mkdirSync(path.join(directory, 'player/Build'), { recursive: true })
     mkdirSync(path.join(directory, 'art/9tyf'), { recursive: true })
-    writeFileSync(path.join(directory, 'ArtStartupRelease.json'), '{}')
-    writeFileSync(path.join(directory, 'art/9tyf/ArtReleaseManifest.json'), '{}')
+    const identity = JSON.stringify({ schemaVersion: 1, platform: 'WebGL', projectId: channel,
+      releaseHash: 'sha256:' + 'a'.repeat(64), appCompatibility: '0.1.0', unityVersion: '6000.6.7f1' })
+    writeFileSync(path.join(directory, 'ArtStartupRelease.json'), identity)
+    writeFileSync(path.join(directory, 'art/9tyf/ArtReleaseManifest.json'), identity)
     for (const suffix of ['loader.js', 'framework.js', 'data', 'wasm']) writeFileSync(path.join(directory, 'player/Build', `fixture.${suffix}`), channel)
   }
   return { root, store: createWebPackageStore(root) }
@@ -29,6 +31,39 @@ it('默认稳定包可用，研发包允许暂时留空', context => {
   assert.equal(snapshot.packages.stable, 'unity-web/player')
   assert.equal(snapshot.checks.stable.ready, true)
   assert.equal(snapshot.checks.development.ready, false)
+})
+
+it('项目约束、清单身份与发布摘要在选择、检查和启动时一致生效', context => {
+  const { root, store } = fixture(context)
+  const pinned = createWebPackageStore(root, 'other')
+  assert.equal(pinned.snapshot().checks.stable.ready, false)
+  assert.throws(() => pinned.activeDeployment(), /网关指定的项目/)
+  const file = path.join(root, 'public/unity-web/art/9tyf/ArtReleaseManifest.json')
+  const original = JSON.parse(readFileSync(file, 'utf8'))
+  // 描述和清单都是可解析的对象，但不能混用不同项目或不同版本。
+  for (const change of [{ projectId: '' }, { projectId: 'other' }, { releaseHash: 'sha256:' + 'b'.repeat(64) }]) {
+    writeFileSync(file, JSON.stringify({ ...original, ...change }))
+    assert.equal(store.directories('unity-web/player').selection.ready, false)
+    assert.equal(store.snapshot().checks.stable.ready, false)
+    assert.throws(() => store.activeDeployment(), /启动描述与美术清单/)
+  }
+})
+
+it('随包清单中的打点脚本缺失或为空时阻止启动，补齐后重新检查通过', context => {
+  const { root, store } = fixture(context)
+  const dir = path.join(root, 'public/unity-web/player/StreamingAssets/Windows/9tyf/CodeHotfix')
+  const script = 'lua/components/point.lua'
+  mkdirSync(path.join(dir, 'lua/components'), { recursive: true })
+  writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({
+    schema: 1, project: 'jtyf-dts-webgpu', entry: 'lua/main.lua', files: [{ path: 'lua/main.lua' }, { path: script }],
+  }))
+  writeFileSync(path.join(dir, 'lua/main.lua'), 'return {}')
+  assert.equal(store.snapshot().checks.stable.ready, false)
+  assert.throws(() => store.activeDeployment(), /lua\/components\/point\.lua/)
+  writeFileSync(path.join(dir, script), '')
+  assert.throws(() => store.activeDeployment(), /lua\/components\/point\.lua/)
+  writeFileSync(path.join(dir, script), 'return {}')
+  assert.equal(store.snapshot().checks.stable.ready, true)
 })
 
 it('配置重建后仍保留生效版本，位置按相对路径保存', context => {

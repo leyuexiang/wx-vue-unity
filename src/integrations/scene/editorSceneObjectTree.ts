@@ -34,11 +34,13 @@ const hasComponentKind = (value: unknown) => {
 /**
  * 判断统一场景对象是否为三维组件实例。
  *
- * 正式三维组件优先读取领域真源（看板、热力场和中国 3D 地图）；旧过渡数据可能尚未经过
+ * 正式三维组件优先读取领域真源（打点等业务组件、看板、热力场和中国 3D 地图）；旧过渡数据可能尚未经过
  * SceneDefinition 兼容归一化，此时再读取创建快照中的 `componentKind`。分类只影响结构树归属，
  * 不改变对象的 SceneObject 类型、运行时实例或保存格式。
  */
 export const isEditorThreeDimensionalComponentObject = (object: SceneObject): boolean =>
+  // 业务组件按正式对象类型归类，确保拖入和保存重开后都进入三维组件结构。
+  object.type === 'component' ||
   object.billboard !== undefined ||
   hasComponentKind(object.metadata?.editorModelSnapshot) ||
   (object.type === 'effect' &&

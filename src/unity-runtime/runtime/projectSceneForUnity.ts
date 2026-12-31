@@ -1,3 +1,4 @@
+import { readLuaComponent } from '@/scene-platform/core/luaComponent'
 import { getSceneLighting, type LightingPlatform } from '@/scene-core/model/lightingTemplate'
 import { buildSceneNodeIndex } from '@/scene-platform/core/sceneNodeIndex'
 import { getRuntimeEnviroWeatherConfig } from '@/integrations/scene/editorSceneWeatherAdapter'
@@ -29,7 +30,7 @@ export function getUnityPrimitiveGroundOffset(object: EditorObject): number | un
   return primitive.halfHeight === 0 ? 0.02 : primitive.halfHeight * Math.abs(typeof scale === 'number' ? scale : scale[1])
 }
 
-const unityDraftObjectTypes = new Set<EditorObject['type']>(['model', 'primitive', 'group'])
+const unityDraftObjectTypes = new Set<EditorObject['type']>(['model', 'primitive', 'group', 'component'])
 
 /** 旧播放器与尚不支持的地形贴附看板保留在场景中，避免单个历史对象阻断整场景载入。 */
 export const isUnityDeferredObject = (object: EditorObject, firstPersonSupported = true, billboardSupported = true): boolean =>
@@ -166,6 +167,7 @@ export const projectObjectForUnity = (object: EditorObject, sceneId?: string, fi
     instanceDefinition.resource = { ...(instanceDefinition.resource as Record<string, unknown>), resourceId: fixedAssetId }
   }
   return {
+    ...(object.type === 'component' ? { component: readLuaComponent(object.component, transform.kind) } : {}),
     instanceId: object.id, objectType: billboard ? 'billboard' : object.type as UnityObject['objectType'], name: object.name,
     ...(object.type === 'model' && object.placementKey ? { placementKey: object.placementKey } : {}),
     // 本地变换沿业务父级解释，顺序使用现有领域order，不另建存档字段。
@@ -330,6 +332,8 @@ export const projectSceneForUnityLoadedInstances = (
     }
   }
   loadedInstanceIds.forEach(includeWithParents)
+  // 业务图层独立于模型分片，不能随相机位置丢掉实例。
+  scene.objects.forEach(object => { if (object.type === 'component') includeWithParents(object.id) })
   // 漫游起点始终驻留，避免模型分片调度把相机起点误当作未加载的模型卸载。
   if (firstPersonSupported) scene.objects.forEach(object => {
     if (object.type === 'camera' && object.firstPerson) includeWithParents(object.id)

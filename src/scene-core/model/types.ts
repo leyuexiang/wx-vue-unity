@@ -1,7 +1,7 @@
 import type { SceneStreamingConfig } from '@/scene-platform/core/types'
 
 export type SceneType = 'local3d' | 'gis'
-export type SceneObjectType = 'model' | 'image' | 'primitive' | 'light' | 'camera' | 'group' | 'billboard'
+export type SceneObjectType = 'model' | 'image' | 'primitive' | 'light' | 'camera' | 'group' | 'billboard' | 'component'
 
 export interface SceneTransform {
   /** wgs84: position is [longitude degrees, latitude degrees, ellipsoid height metres]; rotation is ENU. */
@@ -38,6 +38,8 @@ export interface UnityGeospatialScene {
 }
 
 export interface SceneObject {
+  /** 在发送草稿前拆分为独立的组件控制请求。 */
+  component?: import('@/scene-platform/core/types').LuaSceneComponent
   /** 仅原始烘焙模型携带，复制后的普通实例不参与光照还原。 */
   placementKey?: string
   instanceId: string

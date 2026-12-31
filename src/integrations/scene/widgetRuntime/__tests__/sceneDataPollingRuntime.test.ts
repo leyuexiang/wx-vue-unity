@@ -1,3 +1,5 @@
+import { mapPointRows, pointBinding, type LuaCollection, type PointDelivery } from '@/scene-platform/core/pointData'
+import { createDataConfigRequestItem } from '@/types/data-config'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SceneObject } from '@/scene-platform'
 import { createDefaultThreeMapObject, createSceneDefinition } from '@/scene-platform'
@@ -15,6 +17,7 @@ import type {
 } from '../widgetDataRuntimeService'
 import { SceneDataPollingRuntime } from '../sceneDataPollingRuntime'
 import { getQuizRuntimeStatus } from '@/packages/components/Widget/Quiz/quizRuntimeStatus'
+import QuizConfig from '@/packages/components/Widget/Quiz/config'
 import { getSceneRequestParameterSourceConfig } from '../sceneDataRequestActions'
 
 vi.mock('@/utils/dataConfig', async (importOriginal) => {
@@ -39,13 +42,8 @@ const createQuizEntry = (
   requestType: 'ajax' | 'public' = 'ajax',
 ): WidgetPreviewRemoteEntry => ({
   ...createAjaxEntry(targetId),
-  target: {
-    id: targetId,
-    component: {
-      info: { keyName: 'VQuiz' },
-      option: { quizId: '', questions: [] },
-    },
-  } as WidgetPreviewRemoteEntry['target'],
+  // 使用实际部件配置，避免调度器读取缺失的组件元数据。
+  target: { id: targetId, component: new QuizConfig() },
   requestType,
   ...(requestType === 'public' ? { publicRequestId: 'public-1' } : {}),
 })
@@ -111,6 +109,7 @@ describe('SceneDataPollingRuntime', () => {
       widgetDataService: {
         applyStaticDataConfigs: vi.fn(),
         collectRemoteEntries: () => entries,
+        isQuizLoaded: () => false,
         executeRemoteEntry,
         applyRemoteExecutionResult: vi.fn(),
         getDataConfigForEntry: vi.fn(),
@@ -146,7 +145,6 @@ describe('SceneDataPollingRuntime', () => {
         rotation: [0, 0, 0],
         scale: [1, 1, 1],
       },
-      assetRefs: [],
       metadata: { dataConfig: publicDataConfig },
     }
     const applyRemoteResult = vi.fn()
@@ -160,6 +158,7 @@ describe('SceneDataPollingRuntime', () => {
       widgetDataService: {
         applyStaticDataConfigs: vi.fn(),
         collectRemoteEntries: () => [widgetEntry],
+        isQuizLoaded: () => false,
         executeRemoteEntry: vi.fn(),
         applyRemoteExecutionResult: vi.fn(),
         getDataConfigForEntry: () => publicDataConfig,
@@ -236,7 +235,7 @@ describe('SceneDataPollingRuntime', () => {
 
   it('销毁后清除定时器，并丢弃已发出请求的迟到结果', async () => {
     const entry = createAjaxEntry('widget-1')
-    let resolveRequest: ((value: WidgetPreviewRemoteExecutionResult | null) => void) | null = null
+    let resolveRequest!: (value: WidgetPreviewRemoteExecutionResult | null) => void
     const executeRemoteEntry = vi.fn(
       () =>
         new Promise<WidgetPreviewRemoteExecutionResult | null>((resolve) => {
@@ -250,6 +249,7 @@ describe('SceneDataPollingRuntime', () => {
       widgetDataService: {
         applyStaticDataConfigs: vi.fn(),
         collectRemoteEntries: () => [entry],
+        isQuizLoaded: () => false,
         executeRemoteEntry,
         applyRemoteExecutionResult,
         getDataConfigForEntry: vi.fn(),
@@ -262,7 +262,7 @@ describe('SceneDataPollingRuntime', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(executeRemoteEntry).toHaveBeenCalledTimes(1)
     runtime.dispose()
-    resolveRequest?.({
+    resolveRequest({
       kind: 'widget',
       target: entry.target,
       dataConfig: createEmptyDataConfig(),
@@ -374,5 +374,178 @@ describe('SceneDataPollingRuntime', () => {
     expect(widgetApplyRemoteResult).toHaveBeenCalledTimes(4)
 
     runtime.dispose()
+  })
+})
+
+describe('Point 集合交付', () => {
+  const fields: LuaCollection['fields'] = [
+    { id: 'id', name: '编号', required: true, kind: 'text' },
+    { id: 'name', name: '名称', required: true, kind: 'text' },
+    { id: 'entityId', name: '实体', required: true, kind: 'text' },
+    { id: 'position', name: '位置', required: true, kind: 'vector3' },
+    { id: 'rotation', name: '旋转', kind: 'quaternion' },
+    { id: 'isActive', name: '启用', kind: 'boolean' },
+    { id: 'alarmLevel', name: '告警', kind: 'number' },
+  ]
+  const input: LuaCollection = { id: 'points', name: '点位', primaryKey: 'id', kind: 'array', fields }
+  const bindings = fields.map(field => pointBinding(field.id, field.id === 'id' ? 'key' : field.id))
+  const row = { key: 1, name: '车辆', entityId: 42, position: ['0', 2, -1], rotation: '0,0,0,1', isActive: 'false', alarmLevel: '2' }
+  const convert = (source: PointDelivery['source']) => mapPointRows(input, { bindings, source })
+  it('按 Lua 声明做字段转换，只发送映射字段', () => {
+    expect(convert([{ ...row, resourceKey: '不允许行数据覆盖资源' }])).toEqual([{
+      id: '1', name: '车辆', entityId: '42', position: { x: 0, y: 2, z: -1 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 }, isActive: false, alarmLevel: 2,
+    }])
+    expect(() => convert([row, { ...row, key: '1' }])).toThrow('重复')
+    expect(() => convert([{ ...row, entityId: '' }])).toThrow('缺少')
+    expect(() => convert([{ ...row, position: [0, Infinity, 2] }])).toThrow('位置')
+    expect(() => convert([{ ...row, rotation: [0, 0, 0, 0] }])).toThrow('旋转')
+    expect(() => convert(Array(1001).fill(row))).toThrow('1000')
+    expect(convert(Array.from({ length: 1000 }, (_, key) => ({ ...row, key })))).toHaveLength(1000)
+  })
+
+  function setup(config: ComponentDataConfig) {
+    config.bindings = bindings
+    const object: SceneObject = {
+      id: 'point_1', name: '打点', type: 'component', visible: true, locked: false, order: 0,
+      component: { componentId: 'point', schemaVersion: 1, coordinateMode: 'local', properties: {}, resourceIds: [] },
+      transform: { kind: 'local', position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      metadata: { dataConfig: config },
+    }
+    const accepted: PointDelivery['source'][] = []
+    const status = vi.fn()
+    const applySceneObject = vi.fn()
+    const runtime = new SceneDataPollingRuntime({
+      getPublicRequests: () => [createPublicRequest()], getRequestGlobalConfig: createEmptyRequestGlobalConfig,
+      getSceneObjects: () => [object], applySceneObject, onPointStatus: status,
+      applyPointRows: async (_id, delivery) => { accepted.push(mapPointRows(input, delivery)) },
+    })
+    return { runtime, accepted, status, applySceneObject, object }
+  }
+
+  it('静态整批更新，失败保留成功快照，解绑清空，绝不改根变换', async () => {
+    const config = createEmptyDataConfig([row, { ...row, key: 2 }])
+    const { runtime, accepted, status, applySceneObject, object } = setup(config)
+    try {
+      await runtime.start()
+      expect(accepted[0]).toHaveLength(2)
+      await runtime.start()
+      expect(accepted).toHaveLength(1)
+      config.request = { type: 'static', config: { data: [row, row] } }
+      await runtime.start()
+      expect(status.mock.lastCall?.[1]?.error).toContain('重复')
+      expect(accepted).toHaveLength(1)
+      config.request = { type: 'static', config: { data: [null] } }
+      await runtime.start()
+      expect(accepted).toHaveLength(1)
+      object.metadata = {}
+      await runtime.start()
+      expect(accepted[1]).toEqual([])
+      expect(applySceneObject).not.toHaveBeenCalled()
+    } finally { runtime.dispose() }
+  })
+
+  it('保留旧版映射，按行合并同名来源列，变更或移除副请求只重算一次', async () => {
+    const config = createEmptyDataConfig([row, { ...row, key: 2 }])
+    const { runtime, accepted, applySceneObject } = setup(config)
+    // 首项使用旧版以路径为编号的映射，次项使用面板生成的独立行编号。
+    config.bindings = bindings.slice(0, 4)
+    const extra = createDataConfigRequestItem({
+      id: 'alarm',
+      request: { type: 'static', config: { data: [{ key: 3 }, { key: 4 }] } },
+      bindings: [{ ...pointBinding('alarmLevel', 'key'), id: 'manual-1' }],
+    })
+    config.requests!.push(extra)
+    try {
+      await runtime.start()
+      expect(accepted).toHaveLength(1)
+      expect(accepted[0]).toMatchObject([{ id: '1', alarmLevel: 3 }, { id: '2', alarmLevel: 4 }])
+      extra.request = { type: 'static', config: { data: [{ key: 0 }] } }
+      await runtime.start()
+      expect(accepted[1]?.[0]).toMatchObject({ id: '1', alarmLevel: 0 })
+      expect(accepted[1]?.[1]).not.toHaveProperty('alarmLevel')
+      config.requests!.pop()
+      await runtime.start()
+      expect(accepted).toHaveLength(3)
+      expect(accepted[2]?.[0]).not.toHaveProperty('alarmLevel')
+      expect(accepted[2]?.[1]).toMatchObject({ id: '2', entityId: '42' })
+      expect(applySceneObject).not.toHaveBeenCalled()
+    } finally { runtime.dispose() }
+  })
+
+  it('空白草稿不阻塞，公共接口返回前不下发半份集合，删除请求后忽略迟到结果', async () => {
+    const config = createEmptyDataConfig([row])
+    const { runtime, accepted } = setup(config)
+    config.bindings = bindings.slice(0, 4)
+    const extra = createDataConfigRequestItem({
+      id: 'remote', request: createPublicDataConfig().request, bindings: [pointBinding('alarmLevel', '')],
+    })
+    config.requests!.push(extra)
+    const request = vi.mocked(customizeHttpRequest)
+    request.mockReset()
+    try {
+      await runtime.start()
+      expect(request).not.toHaveBeenCalled()
+      expect(accepted).toHaveLength(1)
+      extra.bindings = [pointBinding('alarmLevel', 'key')]
+      config.request = { type: 'static', config: { data: [{ ...row, key: 2 }] } }
+      let resolve!: (value: unknown) => void
+      request.mockImplementationOnce(() => new Promise(done => { resolve = done }) as ReturnType<typeof customizeHttpRequest>)
+      const pending = runtime.start()
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1))
+      expect(accepted).toHaveLength(1)
+      config.requests!.pop()
+      await runtime.start()
+      resolve({ data: [{ key: 4 }] })
+      await pending
+      expect(accepted).toHaveLength(2)
+      expect(accepted[1]?.[0]).toMatchObject({ id: '2' })
+      expect(accepted[1]?.[0]).not.toHaveProperty('alarmLevel')
+    } finally { runtime.dispose() }
+  })
+
+  it('数据集快照能与公共接口组合，快照失效时保留已确认点位', async () => {
+    const config = createEmptyDataConfig([row])
+    const { runtime, accepted, status } = setup(config)
+    config.bindings = bindings.slice(0, 4)
+    config.request = { type: 'dataset', config: { datasetProperty: null } }
+    config.requests!.push(createDataConfigRequestItem({
+      id: 'remote', request: createPublicDataConfig().request, bindings: [pointBinding('alarmLevel', 'key')],
+    }))
+    vi.mocked(customizeHttpRequest).mockResolvedValueOnce({ data: [{ key: 3 }] })
+    try {
+      await runtime.start()
+      expect(accepted).toHaveLength(1)
+      expect(accepted[0]?.[0]).toMatchObject({ id: '1', alarmLevel: 3 })
+      config.dataset.source = []
+      await runtime.start()
+      expect(accepted).toHaveLength(1)
+      expect(status.mock.lastCall?.[1]?.error).toContain('数据集')
+    } finally { runtime.dispose() }
+  })
+
+  it('公共请求轮询失败保留旧集合，解绑后忽略迟到请求', async () => {
+    vi.useFakeTimers()
+    const config = createPublicDataConfig()
+    const { runtime, accepted, status } = setup(config)
+    const request = vi.mocked(customizeHttpRequest)
+    request.mockResolvedValueOnce({ data: [row] })
+    try {
+      await runtime.start()
+      expect(accepted[0]).toHaveLength(1)
+      request.mockRejectedValueOnce(new Error('离线'))
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(accepted).toHaveLength(1)
+      expect(status.mock.lastCall?.[1]?.error).toBeTruthy()
+      let resolve!: (value: unknown) => void
+      request.mockImplementationOnce(() => new Promise(done => { resolve = done }) as ReturnType<typeof customizeHttpRequest>)
+      await vi.advanceTimersByTimeAsync(5000)
+      config.bindings = []
+      await runtime.start()
+      resolve({ data: [row] })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(accepted).toHaveLength(2)
+      expect(accepted[1]).toEqual([])
+    } finally { runtime.dispose(); vi.useRealTimers() }
   })
 })

@@ -33,6 +33,7 @@ import {
   normalizeWeatherV2Effect,
   validateWeatherV2EffectSpec,
 } from '../effects/weather'
+import { readLuaComponent } from './luaComponent'
 import { normalizeBillboardConfig } from './billboard'
 import {
   normalizeVegetationSystemDefinition,
@@ -114,6 +115,7 @@ const SUPPORTED_SCENE_OBJECT_TYPES = new Set<SceneObjectType>([
   'light',
   'camera',
   'annotation',
+  'component',
   'effect',
   'group',
 ])
@@ -1217,6 +1219,12 @@ function validateSceneObject(
       }
     }
   }
+
+  // 组件根使用场景坐标，子点位始终是根局部坐标。
+  if (object.type === 'component') {
+    try { readLuaComponent(object.component, object.transform.kind) }
+    catch { issues.push(`${prefix} 业务组件配置无效`) }
+  } else if (object.component !== undefined) issues.push(`${prefix} 仅业务组件允许携带组件配置`)
 
   if (object.type === 'camera') {
     if (object.firstPerson !== undefined && !isValidFirstPersonConfig(object.firstPerson)) {

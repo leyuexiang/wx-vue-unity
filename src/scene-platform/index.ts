@@ -36,6 +36,7 @@ export type {
   SceneLightConfig,
   SceneObject,
   SceneObjectType,
+  LuaSceneComponent,
   FirstPersonConfig,
   SceneSettings,
   SceneStreamingConfig,
@@ -269,6 +270,7 @@ export {
   createUpdateObjectStyleCommand,
   type UpdateObjectStylePatch,
 } from './commands/updateObjectStyleCommand'
+export { createUpdateLuaComponentCommand } from './commands/updateLuaComponentCommand'
 export { createUpdateBillboardCommand } from './commands/updateBillboardCommand'
 export {
   createUpdateObjectGeometryOffsetCommand,

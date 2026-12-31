@@ -2,9 +2,10 @@ import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { reactive } from 'vue'
+import { mapEditorCreationToSceneObject } from '@/scene-platform/editor/editorSceneObjectMapper'
 import { DRAG_MODEL_ENUM, MODEL_ENUM } from '@/enums'
-import { geometryDataList } from '@/config/leftDragDataList'
-import { createSceneDefinition, createViewportHost, createUpdateObjectExtensionsCommand, createUpdateObjectTransformCommand, type ViewportHost } from '@/scene-platform'
+import { customDataList, geometryDataList } from '@/config/leftDragDataList'
+import { createSceneDefinition, createViewportHost, createUpdateLuaComponentCommand, createUpdateObjectExtensionsCommand, createUpdateObjectTransformCommand, type ViewportHost } from '@/scene-platform'
 import type { SceneDefinition as UnityScene } from '@/scene-core'
 import type { FileModel } from '@/types/threeScene'
 import { UnityEditorSceneRuntime } from '@/unity-runtime/runtime/UnityEditorSceneRuntime'
@@ -44,7 +45,8 @@ const setup = async (type: 'local3d' | 'gis' = 'local3d', mode: 'cloud' | 'webgp
   let host: ViewportHost
   const onWarnings = vi.fn()
   const runtime = new UnityEditorSceneRuntime(type, { mode, getHost: () => host, onStatus: vi.fn(), onWarnings })
-  const unity = { loadScene: vi.fn(async (_draft: UnityScene) => {}), updateObject: vi.fn(async () => {}),
+  const unity = { createObject: vi.fn(async (_object: UnityScene['objects'][number]) => {}), deleteComponent: vi.fn(async (_id: string) => {}),
+    loadScene: vi.fn(async (_draft: UnityScene) => {}), updateObject: vi.fn(async (_object: UnityScene['objects'][number]) => {}),
     setSelection: vi.fn(), disconnect: vi.fn(async () => {}) }
   Object.assign(runtime, { unity })
   vi.spyOn(runtime, 'mount').mockResolvedValue(undefined)
@@ -667,6 +669,73 @@ describe('模型拖拽到双端运行时', () => {
     finish()
     expect(await pending).toBeNull()
     expect(unity.setSelection).not.toHaveBeenCalled()
+    expect(host.getCommandBus().getUndoSize()).toBe(0)
+  })
+})
+
+describe('自定义打点组件', () => {
+  it('历史 Marking 仍映射为标注', () => {
+    const legacy = mapEditorCreationToSceneObject({ modelType: DRAG_MODEL_ENUM.Marking, name: '旧打点' })
+    expect(legacy.type).toBe('annotation')
+    expect(legacy.component).toBeUndefined()
+  })
+
+  const point = customDataList[0]!.children[0]! as { modelType: DRAG_MODEL_ENUM.Component; componentId: string; name: string }
+  it.each(['local3d', 'gis'] as const)('%s 拖入、选中、保存恢复和撤销，保留真实落点', async type => {
+    const { host, runtime, unity } = await setup(type)
+    setActiveSceneViewportHost(host)
+    runtime.capabilities.editing.component = true
+    const position: [number, number, number] = [110, 19, 8]
+    vi.spyOn(runtime, 'pickWorldPosition').mockResolvedValue({ kind: type === 'gis' ? 'geo' : 'local', position })
+    const drop = () => createEditorUnityObject(point, { clientX: 2, clientY: 3 }, {
+      host, isActive: () => true, toRuntimeScreenPoint: () => ({ x: 2, y: 3 }),
+    })
+    const lifecycle = vi.fn()
+    const unsubscribe = runtime.subscribeObjectLifecycle(lifecycle)
+    const a = (await drop())!
+    const b = (await drop())!
+    expect(a).not.toBe(b)
+    expect(lifecycle).toHaveBeenCalledWith({ type: 'mounted', objectId: a })
+    expect(lifecycle).toHaveBeenCalledWith({ type: 'mounted', objectId: b })
+    expect(host.getStore().getSelectedObjectId()).toBe(b)
+    expect(unity.createObject).toHaveBeenCalledTimes(2)
+    expect(unity.createObject.mock.lastCall![0]).toMatchObject({
+      instanceId: b, objectType: 'component', component: { componentId: 'point' }, transform: { position },
+    })
+    expect(unity.loadScene).not.toHaveBeenCalled()
+    const config = { properties: { scale: 2 }, resourceIds: ['model/1'] }
+    host.getCommandBus().execute(createUpdateLuaComponentCommand(a, config))
+    await host.getBridge().flush()
+    expect(unity.updateObject.mock.lastCall?.[0]).toMatchObject({ instanceId: a, component: config })
+    expect(host.getStore().getObject(b)?.component?.properties).toEqual({})
+    const packages = preserveUneditedThreeDDomain(sceneId, serializeSceneDefinitionToFourPackages(host.getStore().getScene()))
+    const reopened = assembleSceneDefinitionFromRuntimeFragments({
+      manifest: { contentJson: packages }, options: { sceneId, sceneType: type },
+    })
+    expect(reopened.objects.map(o => o.id)).toEqual([a, b])
+    expect(reopened.objects[0]!.component).toMatchObject({ componentId: 'point', schemaVersion: 1, ...config })
+    host.getCommandBus().undo()
+    await host.getBridge().flush()
+    expect(host.getStore().getObject(a)?.component?.properties).toEqual({})
+    host.getCommandBus().undo()
+    await host.getBridge().flush()
+    expect(unity.deleteComponent).toHaveBeenCalledWith(b)
+    expect(lifecycle).toHaveBeenCalledWith({ type: 'unmounted', objectId: b })
+    unsubscribe()
+    expect(host.getStore().getObject(a)).toBeTruthy()
+    host.getCommandBus().redo()
+    await host.getBridge().flush()
+    expect(unity.createObject.mock.lastCall![0].instanceId).toBe(b)
+  })
+
+  it('不支持新版协议或创建失败时不留下场景对象和命令', async () => {
+    const { host, runtime, unity } = await setup()
+    const drop = () => createEditorUnityObject(point, { clientX: 2, clientY: 3 }, { host, isActive: () => true })
+    await expect(drop()).rejects.toThrow('不支持业务组件')
+    runtime.capabilities.editing.component = true
+    unity.createObject.mockRejectedValueOnce(new Error('COMPONENT_UNAVAILABLE'))
+    await expect(drop()).rejects.toThrow('COMPONENT_UNAVAILABLE')
+    expect(host.getStore().getObjects()).toEqual([])
     expect(host.getCommandBus().getUndoSize()).toBe(0)
   })
 })

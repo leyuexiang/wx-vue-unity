@@ -9,7 +9,7 @@ import { visitThreeDObjectReferences } from './threeDObjectReferences'
 import { assertNoPublicRequestReferences } from './publicRequestReferences'
 import {
   getSavedBillboardResourceKeys, isEditableBehaviorRecord, isRecord, layerIdOf, layerKeyOf, mergeEditedInstanceDependencies,
-  mergeEditedTarget, readThreeDTargetOrder, records, targetIdOf, type JsonRecord,
+  cleanSavedComponent, mergeEditedTarget, readThreeDTargetOrder, records, savedPointModelId, targetIdOf, type JsonRecord,
 } from './threeDPackageEditMerge'
 const isDeletedThreeDOwner = (value: unknown, ids: ReadonlySet<string>) =>
   isRecord(value) && value.domain === 'threeD' && typeof value.instanceId === 'string' && ids.has(value.instanceId)
@@ -312,7 +312,7 @@ export function preserveUneditedThreeDDomain(
   const originalIds = new Set(threeDTargetGroups.flatMap(key => records(originalThreeD[key]).map(targetIdOf)))
   const generatedGroups = threeDTargetGroups.map(key => [key, records(generatedThreeD[key])] as const)
   const currentTargets = new Map(generatedGroups.flatMap(([, group]) => group.map(target => [targetIdOf(target), target] as const)))
-  const changedBillboardResources = new Map<string, { removed: Set<string>; current: Set<string> }>()
+  const changedInstanceResources = new Map<string, { removed: Set<string>; current: Set<string> }>()
   const additions = generatedGroups.map(([key, group]) => [key, group
     .filter(target => typeof target.instanceId === 'string' && target.instanceId && !originalIds.has(target.instanceId))] as const)
   const newTargets = additions.flatMap(([, targets]) => targets)
@@ -351,12 +351,30 @@ export function preserveUneditedThreeDDomain(
       if (fields?.has('billboard')) {
         const removed = getSavedBillboardResourceKeys(target)
         for (const key of Array.isArray(current.resourceRefKeys) ? current.resourceRefKeys : []) removed.delete(String(key))
-        changedBillboardResources.set(id, { removed, current: getSavedBillboardResourceKeys(current) })
+        changedInstanceResources.set(id, { removed, current: getSavedBillboardResourceKeys(current) })
       }
-      if (!transformChanged && !hierarchyChanged && !fields?.size) return target
+      // 只处理已识别的业务组件，避免覆盖未接管的历史对象。
+      let base = current.targetType === 'component' ? cleanSavedComponent(target) : target
+      if (current.targetType === 'component') {
+        // 旧场景可能只写了组件正文。再次保存时补齐引用，换模时仅移除这个实例的旧模型。
+        const previous = savedPointModelId(base)
+        const next = fields?.has('component') ? savedPointModelId(current) : previous
+        if (previous || next) {
+          const removed = new Set(previous && previous !== next ? [previous] : [])
+          changedInstanceResources.set(id, { removed, current: new Set(next ? [next] : []) })
+          const originalRefs = base.resourceRefKeys ?? base.resourceKeys
+          const refs = Array.isArray(originalRefs) ? originalRefs.filter(key => !removed.has(String(key))) : []
+          if (next && !refs.includes(next)) refs.push(next)
+          if (JSON.stringify(refs) !== JSON.stringify(base.resourceRefKeys)) {
+            base = { ...base, resourceRefKeys: refs }
+            delete base.resourceKeys
+          }
+        }
+      }
+      if (base === target && !transformChanged && !hierarchyChanged && !fields?.size) return target
       targetsChanged = true
       groupChanged = true
-      const updated = fields?.size ? mergeEditedTarget(target, current, fields) : { ...target }
+      const updated = fields?.size ? mergeEditedTarget(base, current, fields) : { ...base }
       if (fields?.has('layerId')) usedLayerKeys.add(layerKeyOf(updated))
       if (transformChanged && isRecord(transform)) updated.transform = { ...(isRecord(target.transform) ? target.transform : {}), ...transform }
       if (hierarchyChanged) {
@@ -615,19 +633,19 @@ export function preserveUneditedThreeDDomain(
     }
     const resources = new Map<string, JsonRecord>()
     const removedOwnerResources = new Set<string>()
-    const billboardOwnerChanged = (owner: unknown, key: string, change: 'removed' | 'current') =>
+    const instanceOwnerChanged = (owner: unknown, key: string, change: 'removed' | 'current') =>
       isRecord(owner) && owner.domain === 'threeD' && (!owner.ownerType || owner.ownerType === 'instance') &&
-      typeof owner.instanceId === 'string' && changedBillboardResources.get(owner.instanceId)?.[change].has(key)
+      typeof owner.instanceId === 'string' && changedInstanceResources.get(owner.instanceId)?.[change].has(key)
     for (const item of retained) {
       if (!isRecord(item)) throw new Error('无法无损保存资源依赖')
       const resourceKey = String(item.resourceKey)
       const priorOwners = Array.isArray(item.owners) ? item.owners : []
       const owners = priorOwners.filter(owner => !isTwoDOwner(owner) && !isRemovedOwner(owner) &&
-        !billboardOwnerChanged(owner, resourceKey, 'removed'))
-      if (priorOwners.some(owner => isRemovedOwner(owner) || billboardOwnerChanged(owner, resourceKey, 'removed'))) {
+        !instanceOwnerChanged(owner, resourceKey, 'removed'))
+      if (priorOwners.some(owner => isRemovedOwner(owner) || instanceOwnerChanged(owner, resourceKey, 'removed'))) {
         removedOwnerResources.add(resourceKey)
       }
-      if (billboardOwnerChanged(item.owner, resourceKey, 'removed')) {
+      if (instanceOwnerChanged(item.owner, resourceKey, 'removed')) {
         const { owner: _owner, ...rest } = item
         removedOwnerResources.add(resourceKey)
         resources.set(resourceKey, { ...rest, ...(Array.isArray(item.owners) ? { owners } : {}) })
@@ -635,19 +653,19 @@ export function preserveUneditedThreeDDomain(
         resources.set(resourceKey, { ...item, ...(Array.isArray(item.owners) ? { owners } : {}) })
       }
     }
-    // 已有看板换图后也登记新资源，并按实例编号保持与其他图层共享的原资源所有者。
+    // 看板换图、打点换模型时登记新资源，保留共享原资源的其他实例。
     for (const item of records(after[key])) {
       if (!isRecord(item)) continue
       const key = String(item.resourceKey)
       const existing = resources.get(key)
       const owners = Array.isArray(item.owners) ? item.owners.filter(owner =>
-        isCurrentOwner(owner) || billboardOwnerChanged(owner, key, 'current')) : []
+        isCurrentOwner(owner) || instanceOwnerChanged(owner, key, 'current')) : []
       if (!owners.length && !isGeneratedCurrent(item)) continue
       const priorOwners = Array.isArray(existing?.owners) ? existing.owners : []
-      const knownBillboardIds = new Set(priorOwners.filter(owner => billboardOwnerChanged(owner, key, 'current'))
+      const knownInstanceIds = new Set(priorOwners.filter(owner => instanceOwnerChanged(owner, key, 'current'))
         .map(owner => (owner as JsonRecord).instanceId))
       resources.set(key, { ...(existing ?? item), owners: [...priorOwners, ...owners.filter(owner =>
-        !billboardOwnerChanged(owner, key, 'current') || !knownBillboardIds.has((owner as JsonRecord).instanceId))] })
+        !instanceOwnerChanged(owner, key, 'current') || !knownInstanceIds.has((owner as JsonRecord).instanceId))] })
     }
     merged[key] = [...resources].filter(([resourceKey, item]) =>
       !removedOwnerResources.has(resourceKey) || (Array.isArray(item.owners) && item.owners.length > 0))

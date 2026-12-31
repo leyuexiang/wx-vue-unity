@@ -69,6 +69,15 @@ export async function publishCurrentScene(sceneId: string, revisionNo: number, r
   return data
 }
 
+/** 签发接口共用业务码 403。只识别服务端已知的许可证错误，普通无签发权限仍可手填获授票据。 */
+export function resolvePublicationTicketFailure(error: unknown) {
+  const response = error as { code?: unknown; msg?: unknown } | null
+  if (response?.code === 403 && response.msg === 'license 已过期，请联系授权') {
+    return { state: 'error', message: '服务端许可证已过期，无法签发预览票据。请联系管理员续期后刷新页面。' } as const
+  }
+  return { state: 'need-ticket', message: '无法自动获取访问凭证，请输入管理员提供的短期只读凭证。' } as const
+}
+
 export async function issuePublicationTicket(publicationId: string, expiresInSeconds = 300,
   platform: LightingPlatform = 'WebGL'): Promise<PublicationReadTicket> {
   publicationIdValue(publicationId)

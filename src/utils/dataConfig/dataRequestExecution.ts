@@ -406,10 +406,14 @@ export const transformRequestPayloadToRows = (
   payload: unknown,
   resultPath?: string,
   filterFn?: string,
+  requireCollection = false,
 ) => {
   const extracted = extractResult(payload, resultPath)
   const defaultDataPayload = resolveDefaultRequestDataPayload(extracted)
   const filtered = newFunctionHandle(defaultDataPayload, payload, filterFn)
+  // 完整集合不能把失败的提取或坏行当成合法空数组，否则会误删上一批点位。
+  if (requireCollection && (!Array.isArray(filtered) || filtered.some(row => !row || typeof row !== 'object' || Array.isArray(row))))
+    throw new Error('点位数据需要对象数组，请检查响应路径与过滤结果')
   return normalizeFinalRows(filtered)
 }
 
@@ -483,10 +487,12 @@ export const executeRequestConfig = async (
   filterFn?: string,
   globalConfig: RequestGlobalConfig = getRequestGlobalConfig(),
   runtimeContext?: DataRequestRuntimeContext,
+  requireCollection = false,
 ) => {
   const mergedConfig = mergeAjaxRequestWithGlobalConfig(config, globalConfig)
   const url = buildRequestUrl(mergedConfig)
   if (!url) {
+    if (requireCollection) throw new Error('请配置点位请求地址')
     return {
       dimensions: [] as string[],
       source: [] as Record<string, unknown>[],
@@ -535,6 +541,7 @@ export const executeRequestConfig = async (
     payload,
     resultPath || mergedConfig.resultPath,
     filterFn,
+    requireCollection,
   )
 
   return {
@@ -566,6 +573,7 @@ export const executeComponentRequestByType = async (
       dataConfig.filterFn,
       globalConfig,
       runtimeContext,
+      dataConfig.bindings.some(rule => rule.kind === 'object-custom' && rule.targetPath.startsWith('points.')),
     )
   }
 
@@ -589,6 +597,7 @@ export const executeComponentRequestByType = async (
       dataConfig.filterFn,
       globalConfig,
       runtimeContext,
+      dataConfig.bindings.some(rule => rule.kind === 'object-custom' && rule.targetPath.startsWith('points.')),
     )
   }
 

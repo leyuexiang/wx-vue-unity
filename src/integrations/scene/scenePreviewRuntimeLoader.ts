@@ -8,6 +8,7 @@ import {
   type SceneRuntime,
 } from '@/scene-platform'
 import type { RenderSceneApiLike, ThreeRuntimeOptions } from '@/types/legacyRuntimePort'
+import { pointModelResourceId } from '@/scene-platform/core/luaComponent'
 import type renderScene from '@/utils/renderScene'
 import type { IotPublicationAccess } from '@/servers/manual/iot/api'
 import { FIXED_PUBLICATION_DEPENDENCY_BATCH_SIZE, type FixedPublication } from './fixedScenePublication'
@@ -1021,17 +1022,26 @@ export const createScenePreviewRuntimeLoader = (
     cachedWidgetFragment = fragmentLoader || options.fixedPublication ? resolveEditorWidgetSceneFragment(result.scene) : null
     cachedWidgetFragment?.widgets.forEach(({ id }) => cachedWidgetIds.add(id))
     const initialWidgetIds = cachedWidgetFragment ? collectInitiallyVisibleWidgetIds(cachedWidgetFragment) : []
-    // 气象、地图等常驻对象和首屏二维目标可在 Unity 启动期间合批获取，不阻塞播放器准备。
-    const residentIds = pagedFixed
-      ? result.scene.objects.filter((object) => object.type !== 'model' && object.visible).map((object) => object.id)
-      : []
-    const fixedInitialActivation = pagedFixed && (initialWidgetIds.length || residentIds.length)
-      ? activateRuntimeTargets([...initialWidgetIds, ...residentIds])
+    // 普通模型仍按区块加载。打点脚本直接使用启动目录，隐藏的打点在后续显示时也需要模型授权。
+    const residentIds: string[] = []
+    const hiddenPointIds: string[] = []
+    const pointModels = new Set<string>()
+    if (pagedFixed) {
+      for (const object of result.scene.objects) {
+        if (object.type === 'model') continue
+        const model = object.type === 'component' && pointModelResourceId(object.component)
+        if (model) pointModels.add(model)
+        if (object.visible) residentIds.push(object.id)
+        else if (model) hiddenPointIds.push(object.id)
+      }
+    }
+    const fixedInitialActivation = pagedFixed && (initialWidgetIds.length || residentIds.length || hiddenPointIds.length)
+      ? activateRuntimeTargets([...initialWidgetIds, ...residentIds, ...hiddenPointIds])
       : undefined
     // mount 可能走异步握手，此处先接拒绝处理，后续仍显式等待同一任务并传播错误。
     void fixedInitialActivation?.catch(() => undefined)
 
-    const nextRuntime =
+    const nextRuntime: SceneRuntime =
       options.runtimeFactory?.(result.scene) ?? createDefaultPreviewRuntime(result.scene, options)
     runtime = nextRuntime
 
@@ -1058,6 +1068,18 @@ export const createScenePreviewRuntimeLoader = (
       return resolvedObjects
     })
 
+    // 播放器握手会复制目录。只在需要外部点位模型时等首批授权，其余场景保留并行启动。
+    if (pointModels.size) {
+      await fixedInitialActivation
+      if (disposed) return createEmptyPreviewRuntimeLoadResult()
+      // 隐藏实例只预取授权，分片缓存留待显式激活，不能在启动时执行其请求和规则。
+      for (const id of hiddenPointIds) runtimeDataObjects.delete(id)
+      for (const key of pointModels) {
+        if (fixed?.resources.catalog[key]?.resourceId !== key) {
+          throw new Error(`发布目录缺少打点模型 ${key}，请检查模型绑定并重新保存、发布场景`)
+        }
+      }
+    }
     await nextRuntime.mount(options.container)
     if (disposed) {
       return createEmptyPreviewRuntimeLoadResult()
@@ -1096,7 +1118,9 @@ export const createScenePreviewRuntimeLoader = (
      * 部分旧 Three 创建入口会在对象恢复时自动高亮并挂载 TransformControls，若等到 loadScene
      * 完成后再切换，只能清理最后一个对象，期间仍可能残留 Gizmo 或产生一帧可见闪烁。
      */
-    nextRuntime.setEditingEnabled?.(false)
+    // 异步播放器确认只读后才允许恢复对象，等待期间退出的预览不能继续挂载。
+    await nextRuntime.setEditingEnabled?.(false)
+    if (disposed) return createEmptyPreviewRuntimeLoadResult()
     // 在首轮创建前订阅挂载事件，后续动作无需反向读取具体引擎对象判断就绪。
     stopObjectLifecycle = nextRuntime.subscribeObjectLifecycle?.((event) => {
       if (disposed) return
@@ -1197,6 +1221,11 @@ export const createScenePreviewRuntimeLoader = (
       getSceneObjects: () => pagedFixed
         ? [...activeFixedObjects.values()]
         : fixed ? result.scene?.objects ?? [] : [],
+      applyPointRows: async (id, delivery) => {
+        if (pagedFixed && !activeFixedObjects.has(id)) return
+        if (!nextRuntime.applyPointRows) throw new Error('当前播放器不支持点位集合')
+        await nextRuntime.applyPointRows(id, delivery)
+      },
       applySceneObject: async (object, updateOptions) => {
         if (pagedFixed && !activeFixedObjects.has(object.id)) return
         const runtimeObject = objectBehaviorRuntime?.applyPreviewOverridesToSceneObject(object) ?? object

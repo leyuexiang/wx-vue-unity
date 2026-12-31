@@ -147,6 +147,7 @@ export interface UnityEventEnvelope<T = unknown> {
 
 export type UnityEditorMethod =
   | 'editor.v1.model.preview'
+  | 'editor.v1.component.control'
   | 'editor.v1.vegetation.control'
   | 'editor.v1.camera.control'
   | 'editor.v1.firstPerson.control'
@@ -210,6 +211,7 @@ export type UnityEditorEventType =
   | 'editor.v1.scene.failed'
   | 'editor.v1.selection.changed'
   | 'editor.v1.object.interaction'
+  | 'editor.v1.component.event'
   | 'editor.v1.transform.preview'
   | 'editor.v1.transform.committed'
   | 'editor.v1.runtime.warning'

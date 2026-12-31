@@ -38,6 +38,8 @@ export interface RuntimeCapabilities {
     firstPerson?: boolean
     /** 播放器能接收结构化看板并在场景相机中绘制。 */
     billboard?: boolean
+    /** 支持带独立根节点和租约的 Lua 业务组件。 */
+    component?: boolean
   }
   assets: {
     glb: boolean

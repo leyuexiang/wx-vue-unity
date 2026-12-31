@@ -1,3 +1,4 @@
+import { pointModelResourceId, readLuaComponent, withoutComponentRuntime } from '@/scene-platform/core/luaComponent'
 import { readLightingTemplate } from '@/scene-core/model/lightingTemplate'
 import {
   createDefaultSceneCoordinateSystem,
@@ -567,6 +568,7 @@ const normalizeTargetType = (value: unknown): SceneObject['type'] | undefined =>
     type === 'light' ||
     type === 'camera' ||
     type === 'annotation' ||
+    type === 'component' ||
     type === 'effect' ||
     type === 'group'
   )
@@ -653,11 +655,13 @@ const toSceneObject = (
    * 直接在内存中构造图片 AssetRef；该对象只参与本次运行时，不会反向写入保存包。
    */
   const modelKey = allowUnresolvedPublicationModels && type === 'model' ? resourceKeys[0] : undefined
+  // 点位模型由脚本按行实例化，不能恢复为组件根资产，否则解绑后会把旧模型再次存回去。
+  const pointModel = type === 'component' ? pointModelResourceId(content.component) : undefined
   // 播放器壳对象与挂载命令必须使用同一主资源键，不能用走势图或次级变体代替缺失的模型授权。
   const loadedAsset = (modelKey ? [modelKey] : resourceKeys)
     .map(
       (key) =>
-        resourceIndex.get(key) ??
+        key === pointModel ? undefined : resourceIndex.get(key) ??
         (type === 'image' && getString(resolvedAssetUrls[key])
           ? ({ id: key, kind: 'image', url: resolvedAssetUrls[key] } as AssetRef)
           : undefined),
@@ -668,6 +672,8 @@ const toSceneObject = (
     ? { id: modelKey, kind: 'unity-model' as const, url: `unity-resource://${encodeURIComponent(modelKey)}` }
     : undefined)
   let metadata = getRecord(content.metadata) ?? getRecord(target.metadata)
+  // 旧存档可能夹带已过期的状态快照，重建实例时必须等待本次会话的通知。
+  if (type === 'component' && metadata) metadata = withoutComponentRuntime(metadata)
   if (type === 'model' && !readModelCollision(metadata)) {
     // 旧导出可能将碰撞字段保存在实例正文而非元数据。这一层只补齐读取值，原有数据仍按原包保全。
     const collision = readModelCollision(content) ?? readModelCollision(target)
@@ -745,6 +751,8 @@ const toSceneObject = (
     ...(type === 'light'
       ? { light: (savedLight ?? legacyLight) as unknown as SceneLightConfig }
       : {}),
+    // 旧标注沿用 annotation，只有显式组件类型才读取 Lua 配置。
+    ...(type === 'component' ? { component: readLuaComponent(content.component, sceneType === 'gis' ? 'geo' : 'local') } : {}),
     ...(type === 'camera' && isRecord(firstPerson)
       ? { firstPerson: firstPerson as unknown as SceneObject['firstPerson'] }
       : {}),

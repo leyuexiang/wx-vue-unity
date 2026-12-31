@@ -90,6 +90,13 @@ export async function loadFixedScenePublication(
       anonymousPublicPreview: true,
       skipPlatformPath: true,
       signal,
+    }).catch((error: unknown) => {
+      // 浏览器连接中断时没有业务响应，保留取消和鉴权错误给原有流程处理。
+      if (!signal.aborted && error instanceof TypeError && /^(Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.?)$/i.test(error.message)) {
+        const part = data ? '场景实例依赖' : '场景基础数据'
+        throw new Error(`无法读取${part}，请检查网络连接后刷新页面。`)
+      }
+      throw error
     })
     if (result.code === 401) throw Object.assign(new Error('固定发布访问票据已失效'), { status: 401 })
     if (result.code !== 200 || result.data?.publicationId !== publicationId || signal.aborted) {

@@ -42,6 +42,7 @@ interface CreateRightDataPanelUiActionOptions {
   loadedDatasetKey: Ref<string>
   datasetDialogRef: Ref<{ showDialog: (datasetProperty?: DatasetProperty | null) => Promise<void> } | null>
   currentDatasetProperty: ComputedRef<DatasetProperty | null>
+  resetDatasetSnapshot: () => void
   syncPreviewFromLatestRaw: () => void
 }
 
@@ -147,6 +148,7 @@ export const createRightDataPanelUiActions = (
   const clearDatasetProperty = () => {
     if (!options.editableConfig.value) return
     const nextState = clearRightDataPanelDatasetRequest()
+    options.resetDatasetSnapshot()
     options.editableConfig.value.request.config = nextState.requestConfig
     options.availableDatasetFields.value = nextState.availableDatasetFields
     options.loadedDatasetKey.value = nextState.loadedDatasetKey
@@ -155,6 +157,12 @@ export const createRightDataPanelUiActions = (
 
   const handleDatasetPropertyConfirm = (datasetProperty: DatasetProperty) => {
     if (!options.editableConfig.value) return
+    // 换表时旧快照失效。同表重新选择字段仍保留已加载的数据。
+    const previous = options.currentDatasetProperty.value
+    if (previous?.dataSourceId !== datasetProperty.dataSourceId ||
+      previous?.databaseName !== datasetProperty.databaseName || previous?.tableName !== datasetProperty.tableName) {
+      options.resetDatasetSnapshot()
+    }
     options.editableConfig.value.request.config = applyRightDataPanelDatasetProperty(datasetProperty)
     options.persistSoon()
   }

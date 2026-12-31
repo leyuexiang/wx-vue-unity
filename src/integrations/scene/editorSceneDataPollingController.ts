@@ -1,4 +1,5 @@
-import { watch, type WatchStopHandle } from 'vue'
+import type { PointStatus } from '@/scene-platform/core/pointData'
+import { shallowReactive, watch, type WatchStopHandle } from 'vue'
 import { useSceneDataStore, useSceneRequestStore } from '@/stores/sceneAuxiliaryStores'
 import { useSceneWidgetStore, type WidgetConfig } from '@/stores/sceneEditStore'
 import type { ComponentDataConfig } from '@/types/data-config'
@@ -8,6 +9,17 @@ import { getDataConfigRequests } from '@/utils/dataConfig'
 import { appLogger } from '@/utils/logger'
 import { SceneDataPollingRuntime } from './widgetRuntime'
 import { getWidgetPreviewState } from './widgetRuntime/ports'
+
+/** 每个视口单独持有点位反馈，切换场景或删除时由调度器清理。 */
+const pointStatuses = new WeakMap<ViewportHost, Map<string, PointStatus>>()
+export function pointStatusFor(host: ViewportHost) {
+  let states = pointStatuses.get(host)
+  if (!states) {
+    states = shallowReactive(new Map<string, PointStatus>())
+    pointStatuses.set(host, states)
+  }
+  return states
+}
 
 export interface EditorSceneDataPollingController {
   /** 启动编辑场景的数据任务；重复调用只会在配置确实变化时重建调度。 */
@@ -32,11 +44,11 @@ export interface EditorSceneDataPollingControllerOptions {
  *
  * 远程请求返回后会更新 `dataset.source/dimensions`。这些运行时结果不能进入监听签名，否则每次
  * 轮询回填都会反向触发调度器重启，造成重复首轮请求。静态数据的权威输入位于
- * `request.config.data`，数据集的权威引用也位于 `request.config`，所以所有类型都无需把结果镜像
- * `dataset` 纳入签名。
+ * `request.config.data`。点位的数据集快照是集合输入，需要单独监听，接口和物联网结果仍不参与。
  */
 const projectDataConfigForPollingSignature = (
   dataConfig: ComponentDataConfig | null | undefined,
+  includePointDataset = false,
 ) => {
   if (!dataConfig) return null
   return {
@@ -44,6 +56,7 @@ const projectDataConfigForPollingSignature = (
     requests: getDataConfigRequests(dataConfig).map((item) => ({
       id: item.id,
       request: item.request,
+      dataset: includePointDataset && item.request.type === 'dataset' ? item.dataset : undefined,
       extractor: item.extractor,
       bindings: item.bindings,
       filterFn: item.filterFn,
@@ -69,6 +82,7 @@ const projectObjectForPollingSignature = (object: SceneObject) => ({
   id: object.id,
   dataConfig: projectDataConfigForPollingSignature(
     object.metadata?.dataConfig as ComponentDataConfig | undefined,
+    object.component?.componentId === 'point',
   ),
 })
 
@@ -124,6 +138,22 @@ export const createEditorSceneDataPollingController = (
     }),
     // 模型配置存放在领域对象 metadata 中；只读当前场景快照，不复制整场或扫描旧引擎对象。
     getSceneObjects: () => options.getViewportHost()?.getStore().getScene().objects ?? [],
+    applyPointRows: async (id, delivery) => {
+      const host = options.getViewportHost()
+      const runtime = host?.getRuntime()
+      if (!host || !runtime?.applyPointRows) throw new Error('当前播放器不支持点位集合')
+      // 层级事件会同时触发草稿重建和静态数据下发。等新租约生效，防止旧代次吞掉副本的首批点位。
+      await host.getBridge().flush()
+      if (disposed || host !== options.getViewportHost() || delivery.isCurrent?.() === false) return
+      await runtime.applyPointRows(id, delivery)
+    },
+    onPointStatus: (id, status) => {
+      const host = options.getViewportHost()
+      if (!host) return
+      const states = pointStatusFor(host)
+      if (status) states.set(id, status)
+      else states.delete(id)
+    },
     applySceneObject: async (object, updateOptions) => {
       /**
        * 数据结果属于运行时状态，直接交给当前引擎中立 Runtime。GIS 与本地三维在各自适配器中

@@ -22,6 +22,18 @@ it('发布确认保持字符串编号、保存修订和稳定请求号，拒绝�
   await expect(api.publishCurrentScene(sceneId, 5, 'request-stable')).rejects.toThrow('发布回执')
 })
 
+it('区分服务端许可证过期和普通签发权限不足，不回显原始响应', async () => {
+  const { resolvePublicationTicketFailure } = await import('../fixedPublicationManagement')
+  expect(resolvePublicationTicketFailure({ code: 403, msg: 'license 已过期，请联系授权' })).toMatchObject({
+    state: 'error', message: expect.stringContaining('许可证已过期'),
+  })
+  for (const error of [{ code: 403, msg: '没有权限' }, undefined, new Error('网络错误')]) {
+    expect(resolvePublicationTicketFailure(error)).toEqual({
+      state: 'need-ticket', message: '无法自动获取访问凭证，请输入管理员提供的短期只读凭证。',
+    })
+  }
+})
+
 it('网页兼容未标平台的历史凭证，桌面及跨平台回执严格核对', async () => {
   const { issuePublicationTicket } = await import('../fixedPublicationManagement')
   const data = { publicationId: 'PUB-10', ticketId: 'TKT-11', token: 'a'.repeat(43), scope: 'READ', expiresInSeconds: 60 }

@@ -1,3 +1,4 @@
+import { readPointRuntimeField } from '@/scene-platform/core/pointRuntime'
 import { cloneDeep } from 'lodash-es'
 import {
   createInteractionDelayScope,
@@ -47,6 +48,8 @@ export interface InteractionActionExecutionContext extends InteractionDelayConte
   sceneRuntime?: SceneRuntime | null
   /** 模型事件来源的最新请求快照，用于按数据映射读取动作参数。 */
   sourceDataConfig?: ComponentDataConfig | null
+  /** 本次触发的 Point 标量快照，仅当前来源可用，延时动作在等待前取值。 */
+  sourceRuntimeData?: Record<string, unknown>
   /** 触发动作的二维部件；未指定来源组件时从其数据快照读取字段。 */
   sourceWidget?: BaseWidgetConfig
   /** 来源稳定编号用于读取实时输入；逐条翻页也据此恢复历史回放后的当前记录。 */
@@ -327,7 +330,10 @@ const readRequestParameterAssignments = (
   const mappings = (isWidget ? action.widgetParameterMappings : action.modelParameterMappings) ?? []
   return mappings.map((mapping) => ({
     targetProperty: mapping.targetProperty,
-    value: readSource(mapping),
+    value: mapping.sourceRequestId === '$pointEvent' || mapping.sourceRequestId === '$pointState'
+      ? (!source || (source.kind === 'object' && source.id === context.sourceObjectId)
+        ? readPointRuntimeField(context.sourceRuntimeData, mapping.sourceRequestId, mapping.sourceField) : undefined)
+      : readSource(mapping),
   }))
 }
 

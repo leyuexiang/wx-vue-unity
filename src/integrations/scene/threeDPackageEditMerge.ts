@@ -1,4 +1,5 @@
 import type { SceneObjectSaveField } from '@/scene-platform/core/sceneSaveEdits'
+import { pointModelResourceId, withoutComponentRuntime } from '@/scene-platform/core/luaComponent'
 
 export type JsonRecord = Record<string, unknown>
 export const isRecord = (value: unknown): value is JsonRecord =>
@@ -31,6 +32,27 @@ function readContent(value: unknown): JsonRecord | undefined {
 function editedContent(original: unknown, next: JsonRecord) {
   // 字符串载荷保持原格式，避免改变旧消费者读取方式。
   return typeof original === 'string' ? JSON.stringify(next) : next
+}
+
+/** 历史正文允许使用字符串，按脚本真正使用的默认模型合并引用。 */
+export const savedPointModelId = (target: JsonRecord) => pointModelResourceId(readContent(target.contentJson)?.component)
+
+/** 保存合并会复用未编辑的旧正文。仅在发现会话字段时重写，保留原格式及未知扩展。 */
+export function cleanSavedComponent(target: JsonRecord): JsonRecord {
+  const content = readContent(target.contentJson)
+  const root = isRecord(target.metadata) ? withoutComponentRuntime(target.metadata) : target.metadata
+  const metadata = isRecord(content?.metadata) ? withoutComponentRuntime(content.metadata) : content?.metadata
+  let component = content?.component
+  if (isRecord(component) && ('lease' in component || 'points' in component)) {
+    const { lease: _lease, points: _points, ...config } = component
+    component = config
+  }
+  const changeContent = content && (metadata !== content.metadata || component !== content.component)
+  if (root === target.metadata && !changeContent) return target
+  const result = { ...target }
+  if (root !== target.metadata) result.metadata = root
+  if (changeContent) result.contentJson = editedContent(target.contentJson, { ...content, metadata, component })
+  return result
 }
 
 const dependencyMetadataKeys = ['dataConfig', 'statusList', 'interactiveEvent', 'deviceId', 'deviceBinding'] as const
@@ -76,7 +98,7 @@ export function mergeEditedTarget(
     fields.has(key) || (key === 'deviceBinding' && fields.has('deviceId')) ||
     (key === 'deviceId' && fields.has('deviceBinding')))
   const editBillboard = fields.has('billboard')
-  if (!instanceKeys.length && !legacyKeys.length && !editBillboard) return result
+  if (!instanceKeys.length && !legacyKeys.length && !editBillboard && !fields.has('component')) return result
   const content = readContent(original.contentJson)
   if (original.contentJson != null && !content) throw new Error('实例扩展正文无法解析，不能覆盖原始配置')
   const originalMetadata = isRecord(content?.metadata) ? content.metadata : undefined
@@ -101,6 +123,16 @@ export function mergeEditedTarget(
   if (rootMetadata) result.metadata = patch(rootMetadata, !originalMetadata)
   if (originalMetadata || (instanceKeys.length && !rootMetadata)) {
     result.contentJson = editedContent(original.contentJson, { ...content, metadata: patch(originalMetadata ?? {}, true) })
+  }
+  if (fields.has('component')) {
+    // 新值只来自持久化白名单；原档中尚未接管的组件扩展留在保存层，不下发运行时。
+    const previousComponent = content?.component
+    if (previousComponent != null && !isRecord(previousComponent)) throw new Error('组件扩展配置格式未知，不能覆盖原始配置')
+    const nextComponent = generatedContent?.component
+    result.contentJson = editedContent(original.contentJson, {
+      ...readContent(result.contentJson),
+      component: isRecord(nextComponent) ? { ...previousComponent as JsonRecord, ...nextComponent } : nextComponent,
+    })
   }
   if (editBillboard) {
     // 正文和引用同步替换，历史根级镜像不再覆盖新的内容与外观。
@@ -241,7 +273,8 @@ export function mergeEditedInstanceDependencies(
       if (!replacement) clearedPrimaryDevices.add(id)
     } else {
       const snapshot = kind === 'dataBindings' ? 'requestSnapshot' : 'legacyConfig'
-      if (!isRecord(readContent(record.contentJson)?.[snapshot])) {
+      // 停用请求未进入当前面板和运行调度，不能把缺少投影误判成用户删除。
+      if ((kind === 'dataBindings' && record.enabled === false) || !isRecord(readContent(record.contentJson)?.[snapshot])) {
         if (replacement) throw new Error('实例依赖编号与未接管记录重复，请为新配置使用其他编号')
         result.push(record)
         continue

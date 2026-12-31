@@ -1,6 +1,8 @@
 import type { AssetRef } from '@/scene-platform/core/types'
 
 export interface VegetationModelChoice {
+  /** Lua 标记使用发布清单中的真实资源键。 */
+  resourceKey?: string
   id: string
   name: string
   asset: AssetRef
@@ -82,6 +84,7 @@ export async function loadVegetationModelCatalog(
         ? resource.sceneName
         : nativeId
     models.set(nativeId, {
+      ...(typeof resource.key === 'string' && resource.key.startsWith('model/') ? { resourceKey: resource.key } : {}),
       id,
       name,
       asset: {

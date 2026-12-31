@@ -41,6 +41,7 @@ type SerializableEditorModelValue =
   | { [key: string]: SerializableEditorModelValue }
 
 export type EditorSceneObjectModel = {
+  componentId?: string
   name?: string
   type?: string
   modelType: DRAG_MODEL_ENUM
@@ -228,6 +229,9 @@ const mapObjectType = (modelType: DRAG_MODEL_ENUM): SceneObjectType => {
     case DRAG_MODEL_ENUM.Pipe:
       return 'primitive'
     case DRAG_MODEL_ENUM.Annotation:
+      return 'annotation'
+    case DRAG_MODEL_ENUM.Component:
+      return 'component'
     case DRAG_MODEL_ENUM.Marking:
       return 'annotation'
     case DRAG_MODEL_ENUM.Image:
@@ -823,6 +827,14 @@ export function mapEditorCreationToSceneObject(
     },
   }
 
+  if (model.modelType === DRAG_MODEL_ENUM.Component) {
+    // 只保存显式覆盖值。默认值由当前生效的 Lua 类型声明提供。
+    if (!model.componentId) throw new Error('业务组件缺少类型编号')
+    object.component = { componentId: model.componentId, schemaVersion: 1, coordinateMode: object.transform.kind,
+      resourceIds: [], properties: {} }
+    return object
+  }
+
   if (model.modelType === DRAG_MODEL_ENUM.FirstPerson) {
     object.firstPerson = {
       enabled: model.firstPerson?.enabled ?? true,
@@ -981,6 +993,7 @@ export function mapEditorCreationToGisSceneObject(
   const heightOffset =
     (hasResolvedPosition && isGisAssetModel) ||
     model.modelType === DRAG_MODEL_ENUM.Light ||
+    model.modelType === DRAG_MODEL_ENUM.Component ||
     model.modelType === DRAG_MODEL_ENUM.FirstPerson
       ? 0
       : (primitive?.heightOffset ?? (annotation ? 20 : 20))
@@ -1014,6 +1027,14 @@ export function mapEditorCreationToGisSceneObject(
           ? 'scene-default'
           : 'stage-relative',
     },
+  }
+
+  if (model.modelType === DRAG_MODEL_ENUM.Component) {
+    // 只保存显式覆盖值。默认值由当前生效的 Lua 类型声明提供。
+    if (!model.componentId) throw new Error('业务组件缺少类型编号')
+    object.component = { componentId: model.componentId, schemaVersion: 1, coordinateMode: object.transform.kind,
+      resourceIds: [], properties: {} }
+    return object
   }
 
   if (model.modelType === DRAG_MODEL_ENUM.FirstPerson) {

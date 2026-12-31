@@ -1,3 +1,4 @@
+import { pointModelResourceId, readLuaComponent, withoutComponentRuntime } from '@/scene-platform/core/luaComponent'
 import { getSceneLighting, type LightingTemplate } from '@/scene-core/model/lightingTemplate'
 import { buildSceneNodeIndex } from '@/scene-platform/core/sceneNodeIndex'
 import type {
@@ -554,8 +555,10 @@ const getBillboardImageResourceRefs = (object: SceneObject): AssetRef[] => {
 
 /** 只有可解析的外部资源才进入四包 resourceRefKeys；内置看板和图标由组件私有配置恢复。 */
 const getPersistentObjectResourceRefKeys = (object: SceneObject): string[] => {
+  const pointModel = object.type === 'component' && pointModelResourceId(object.component)
   const keys = [
     ...(object.asset?.id ? [object.asset.id] : []),
+    ...(pointModel ? [pointModel] : []),
     ...getBillboardImageResourceRefs(object).map((asset) => asset.id),
   ]
   return [
@@ -626,8 +629,10 @@ const toThreeTarget = (object: SceneObject, sceneId: string): SceneThreeDTargetP
     resourceId: String(object.asset?.metadata?.assetId ?? object.asset?.id ?? '').trim(),
   })
   // 基础名称只取领域对象；配置副本随原三维载荷保存，不在依赖包另存一份。
-  const metadata = sanitizeThreeTargetMetadata(definition === undefined ? object.metadata : {
-    ...object.metadata, instanceDefinition: definition,
+  // 组件事件上下文只用于本轮求值，不进入三维正文。
+  const source = object.type === 'component' && object.metadata ? withoutComponentRuntime(object.metadata) : object.metadata
+  const metadata = sanitizeThreeTargetMetadata(definition === undefined ? source : {
+    ...source, instanceDefinition: definition,
   }, object.id)
   const billboard = sanitizeBillboard(object)
   return {
@@ -669,6 +674,8 @@ const toThreeTarget = (object: SceneObject, sceneId: string): SceneThreeDTargetP
                 `$.threeD.${object.id}.contentJson.light`,
               ),
             }),
+        // 单独保存组件定义，数据绑定、状态和事件继续走已有依赖包。
+        ...(object.type === 'component' ? { component: readLuaComponent(object.component, object.transform.kind) } : {}),
         ...(object.firstPerson === undefined
           ? {}
           : {
@@ -1357,6 +1364,9 @@ const collectDependencies = (
   for (const object of scene.objects) {
     const owner = { domain: 'threeD' as const, ownerType: 'instance', instanceId: object.id }
     if (object.asset) register(object.asset, owner)
+    // 发布按实例引用下发冻结资源目录，只有组件私有配置时播放器无法取得默认模型。
+    const pointModel = object.type === 'component' && pointModelResourceId(object.component)
+    if (pointModel) register({ id: pointModel, kind: 'unity-model', url: `unity-resource://${pointModel}` }, owner)
     for (const asset of getBillboardImageResourceRefs(object)) register(asset, owner)
   }
   /**

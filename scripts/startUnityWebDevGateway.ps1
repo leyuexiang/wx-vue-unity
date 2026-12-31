@@ -37,7 +37,7 @@ $env:UNITY_WEB_DEV_PAGE_ORIGIN = 'http://localhost:18065'
 # 与前端的本机启动配置保持同一个端口，避免继承其它终端的临时端口。
 $env:UNITY_WEB_DEV_PORT = '5191'
 $env:UNITY_WEB_DEV_BACKEND = 'http://192.168.10.148:12522'
-$env:UNITY_WEB_DEV_PROJECT_ID = '1'
+# 项目编号随选中的资源包切换，调用方如已指定编号则由网关检查一致性。
 $env:UNITY_WEB_DEV_PROJECT_NAME = '9tyf'
 # 本机入口由本网关终止加密连接，清除终端继承的远端反向代理配置。
 Remove-Item Env:\UNITY_WEB_DEV_PUBLIC_ORIGIN -ErrorAction SilentlyContinue

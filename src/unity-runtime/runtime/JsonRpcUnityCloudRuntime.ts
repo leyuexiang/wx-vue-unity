@@ -1,3 +1,5 @@
+import { isPointRuntimeState, type PointRuntimeNotification, type PointStateSnapshot } from '@/scene-platform/core/pointRuntime'
+import { mapPointRows, type LuaInputs, type PointDelivery, type PointSource } from '@/scene-platform/core/pointData'
 import { validLightingProfile, validLightingRequirements, sameLightingRequirements } from '@/scene-core/model/lightingTemplate'
 import { WeatherSyncQueue } from './WeatherSyncQueue'
 import type { VegetationSystemDefinition } from '@/scene-platform/core/types'
@@ -34,6 +36,14 @@ export type UnityCameraAction =
   | { action: 'play'; path: CameraPath }
   | { action: 'stop'; rewind?: boolean }
   | { action: 'visit'; waypoint: GeoCameraPathWaypoint }
+
+/** 实例描述和租约仅归当前连接持有，不能进入 SceneStore。 */
+interface ComponentDescription extends LuaInputs {
+  instanceId: string
+  componentId: string
+  name: string
+  lease: string
+}
 
 interface PendingScene {
   sceneId: string
@@ -129,6 +139,14 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
   }
 
   private sceneId = ''
+  private readonly components = new Map<string, {
+    description: ComponentDescription
+    overrides: Record<string, unknown>
+    acceptedRows?: PointSource
+    sequence?: number
+    stateSequence?: number
+    state?: PointStateSnapshot
+  }>()
   private sceneGeneration = 0
   private latestGeneration = 0
   private pendingScene?: PendingScene
@@ -166,6 +184,7 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
       const transportWithSnapshot = this.transport as UnityTransport & { markRuntimeReady?: () => void }
       transportWithSnapshot.markRuntimeReady?.()
     } catch (error) {
+      this.components.clear()
       this.unsubscribeEvents.splice(0).forEach((unsubscribe) => unsubscribe())
       this.capabilities = null
       try {
@@ -207,13 +226,14 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
     this.weather.dispose()
     await this.lifecycle
     if (this.sceneId) { try { await this.clearScene() } catch { /* Transport may already be closed. */ } }
+    this.components.clear()
     this.unsubscribeEvents.splice(0).forEach((unsubscribe) => unsubscribe())
     this.capabilities = null
     this.platform = undefined
     if (!options.keepTransport) await this.transport.disconnect()
   }
 
-  async loadScene(scene: SceneDefinition, options?: { publicationStreaming?: true }): Promise<void> {
+  async loadScene(scene: SceneDefinition, options?: { publicationStreaming?: true; preserveComponentRows?: boolean }): Promise<void> {
     this.weather.suspend()
     const queuedRevision = this.weather.currentRevision
     return this.schedule(async () => {
@@ -222,7 +242,7 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
       finally { if (this.sceneId && this.capabilities?.features['weather.enviro3']) this.weather.resume() }
     })
   }
-  private async loadSceneCore(scene: SceneDefinition, queuedRevision: number, options?: { publicationStreaming?: true }): Promise<void> {
+  private async loadSceneCore(scene: SceneDefinition, queuedRevision: number, options?: { publicationStreaming?: true; preserveComponentRows?: boolean }): Promise<void> {
     // 必须在切换场景代次、天气和发送草稿之前校验，避免旧端忽略光照后显示错误画面。
     const lighting = scene.lightingTemplate
     if (lighting) {
@@ -258,6 +278,9 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
     if (this.capabilities && !this.capabilities.sceneTypes.includes(scene.type)) {
       throw new Error(`当前 Unity 播放器不支持 ${scene.type} 场景，请更新对应端的播放器`)
     }
+    // 组件需要已提交的场景代次，不能混入模型快照或先于 loadDraft 创建。
+    const components = scene.objects.filter(object => object.objectType === 'component')
+    for (const component of components) this.checkComponent(component)
     const changedScene = this.sceneId !== scene.id
     const proposed = this.weather.prepare((scene.settings.weather as RuntimeWeatherConfig | null) ?? null,
       changedScene, queuedRevision)
@@ -267,7 +290,7 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
       sceneId: scene.id,
       revisionNo: scene.revisionNo,
       sceneType: scene.type,
-      objects: scene.objects,
+      objects: components.length ? scene.objects.filter(object => object.objectType !== 'component') : scene.objects,
       resources: scene.resources,
       ...(scene.lightingTemplate ? { lightingTemplate: scene.lightingTemplate } : {}),
       ...(options?.publicationStreaming ? { publicationStreaming: true } : {}),
@@ -286,9 +309,27 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
         'editor.v1.scene.loadDraft', snapshot, candidate,
       )
       this.assertSuccess(response)
+      // 仅同一次编辑会话内部的整场重投影复用已确认集合，手动重开场景必须重新取数。
+      const replay = new Map<string, PointSource>()
+      if (!changedScene && options?.preserveComponentRows) {
+        for (const [id, component] of this.components)
+          if (component.acceptedRows?.length) replay.set(id, component.acceptedRows)
+      }
       this.sceneId = candidate.sceneId
       this.sceneGeneration = candidate.sceneGeneration
+      this.components.clear()
       this.weatherRetryEnvelope = null
+      // 同一场景重投影也会在 Unity 释放旧根。失败时清除本轮已挂载实例，交给场景事务恢复。
+      try {
+        for (const component of components) {
+          await this.createComponentCore(component)
+          const rows = replay.get(component.instanceId)
+          if (rows && component.component?.componentId === 'point') await this.sendPointRows(component.instanceId, rows)
+        }
+      } catch (error) {
+        await this.clearSceneCore().catch(() => this.components.clear())
+        throw error
+      }
       proposed.commit()
       if (this.capabilities?.features['weather.enviro3'] && response.payload?.weatherState?.acceptedRevision === weatherRevision)
         this.weather.acknowledge(weatherRevision, response.payload.weatherState)
@@ -344,6 +385,7 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
       const response = await this.send<Record<string, never>, unknown>('editor.v1.scene.clear', {}, candidate)
       this.assertSuccess(response)
       this.sceneGeneration = candidate.sceneGeneration
+      this.components.clear()
       this.weatherRetryEnvelope = null
       this.weather.reset()
     } catch (error) {
@@ -354,16 +396,161 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
     }
   }
 
+  /** 面板只读查询，重建后旧描述与租约一起失效。 */
+  getComponentDescription(id: string) {
+    const cached = this.components.get(id)
+    return cached && structuredClone(cached.description)
+  }
+
+  getComponentState(id: string): PointStateSnapshot | undefined {
+    const state = this.components.get(id)?.state
+    return state && structuredClone(state)
+  }
+
+  /** 查询等待已有写入，但不占用写队列；迟到查询不得覆盖较新的状态通知。 */
+  async queryComponentState(id: string): Promise<PointStateSnapshot | undefined> {
+    const current = this.components.get(id)
+    const generation = this.sceneGeneration
+    if (!this.capabilities?.features['component.events']) throw new Error('当前播放器或脚本包尚未支持组件状态和事件，请更新后重试')
+    await this.lifecycle
+    if (!current || current !== this.components.get(id) || generation !== this.sceneGeneration) return
+    const value = await this.componentRequest<PointRuntimeNotification>({ action: 'status', instanceId: id, lease: current.description.lease })
+    if (current !== this.components.get(id)) return
+    // 查询回执也必须属于请求的实例和租约，不能把另一组件的状态写入缓存。
+    if (value?.eventType === 'state.changed' && value.instanceId === id && value.lease === current.description.lease)
+      this.acceptComponentNotification(value, true)
+    if (!current.state) throw new Error('播放器未返回有效的点位状态')
+    return this.getComponentState(id)
+  }
+
+  private acceptComponentNotification(value: PointRuntimeNotification, query = false): void {
+    if (!value || value.componentId !== 'point' || !Number.isSafeInteger(value.sequence) || value.sequence < 1 ||
+        !Number.isFinite(value.updatedAt) || !value.data || typeof value.data !== 'object' || Array.isArray(value.data)) return
+    const current = this.components.get(value.instanceId)
+    if (!current || current.description.componentId !== value.componentId || current.description.lease !== value.lease) return
+    if (!['state.changed', 'click', 'alarmEntered', 'alarmCleared', 'error'].includes(value.eventType)) return
+    if (value.sequence <= (query ? current.stateSequence ?? 0 : current.sequence ?? 0)) return
+    if (value.eventType === 'state.changed') {
+      if (!isPointRuntimeState(value.data) || value.sequence <= (current.stateSequence ?? 0)) return
+      current.stateSequence = value.sequence
+      current.state = { data: structuredClone(value.data), updatedAt: value.updatedAt }
+    }
+    current.sequence = Math.max(current.sequence ?? 0, value.sequence)
+    this.emit('componentEvent', structuredClone(value))
+  }
+
+  private checkComponent(object: SceneObject) {
+    const features = this.capabilities?.features
+    if (!features?.['component.control'] || !features['component.root'])
+      throw new Error('当前 Unity 播放器或 Lua 包不支持业务组件根节点')
+    if (!object.component || !/^[a-zA-Z0-9_-]{1,128}$/.test(object.instanceId) || object.parentInstanceId)
+      throw new Error('组件需要有效的独立场景根节点和实例编号')
+    return object.component
+  }
+
+  private componentRoot(object: SceneObject) {
+    return { name: object.name, transform: object.transform, visible: object.visible, locked: object.locked,
+      pickable: object.properties.pickable !== false }
+  }
+
+  private async componentRequest<T = unknown>(payload: Record<string, unknown>) {
+    const response = await this.send<typeof payload, T>('editor.v1.component.control', payload)
+    if (!response.success) throw new Error(`${response.error?.code ?? 'COMPONENT_UNAVAILABLE'} · ${response.error?.message ?? '组件操作失败'}`)
+    return response.payload
+  }
+
+  private async createComponentCore(object: SceneObject) {
+    const { componentId, properties, resourceIds } = this.checkComponent(object)
+    const instanceId = object.instanceId
+    const description = await this.componentRequest<ComponentDescription>({ action: 'create', componentId, instanceId,
+      properties, resourceIds, root: this.componentRoot(object) })
+    if (!description?.lease || description.instanceId !== instanceId || description.componentId !== componentId ||
+        !Array.isArray(description.properties) || !Array.isArray(description.dataInputs) || !Array.isArray(description.boundResources)) {
+      if (description?.lease && description.instanceId === instanceId)
+        await this.componentRequest({ action: 'remove', instanceId, lease: description.lease })
+      throw new Error('Unity 返回的业务组件描述不完整')
+    }
+    this.components.set(instanceId, { description, overrides: { ...properties } })
+  }
+
+  private async sendPointRows(instanceId: string, rows: PointSource) {
+    const current = this.components.get(instanceId)
+    if (current?.description.componentId !== 'point') throw new Error('COMPONENT_NOT_FOUND · 点位图层不存在')
+    await this.componentRequest({ action: 'apply', instanceId, lease: current.description.lease, inputId: 'points', rows })
+    // 只有播放器确认整批成功后，才覆盖最近一次成功快照。
+    current.acceptedRows = rows
+  }
+
+  async applyPointRows(instanceId: string, delivery: PointDelivery) {
+    const current = this.components.get(instanceId)
+    const input = current?.description.dataInputs.find(item => item.id === 'points')
+    if (!input) throw new Error('COMPONENT_NOT_FOUND · 当前实例没有点位集合声明')
+    const rows = mapPointRows(input, delivery)
+    await this.componentOperation(async () => {
+      if (current !== this.components.get(instanceId)) throw new Error('COMPONENT_EXPIRED · 点位图层已重建')
+      if (delivery.isCurrent?.() !== false) await this.sendPointRows(instanceId, rows)
+    })
+  }
+
+  /** 在入队时固定代次，迟到的操作不能借用重载后的同名实例。 */
+  private componentOperation(operation: () => Promise<void>) {
+    const generation = this.sceneGeneration
+    return this.schedule(async () => {
+      if (!this.sceneId || this.sceneGeneration !== generation) throw new Error('SCENE_GENERATION_MISMATCH · 组件所在场景已切换')
+      await operation()
+    })
+  }
+
   async createObject(object: SceneObject): Promise<void> {
+    if (object.objectType === 'component') return this.componentOperation(() => this.createComponentCore(object))
     const response = await this.send<SceneObject, unknown>('editor.v1.object.create', object)
     this.assertSuccess(response)
   }
 
   async updateObject(object: SceneObject, options?: { runtimeOnly?: boolean }): Promise<void> {
+    if (object.objectType === 'component') {
+      const instanceId = object.instanceId
+      const current = this.components.get(instanceId)
+      const config = this.checkComponent(object)
+      return this.componentOperation(async () => {
+        if (!current || current.description.componentId !== config.componentId || current !== this.components.get(instanceId))
+          throw new Error('COMPONENT_EXPIRED · 组件实例已失效')
+        // 只比较用户覆盖值。根节点变换不能覆盖 Lua 注入的场景编号或触发资源重绑。
+        const { description, overrides } = current
+        const changed: Record<string, unknown> = Object.create(null)
+        for (const [key, value] of Object.entries(config.properties))
+          if (value !== overrides[key]) changed[key] = value
+        for (const field of description.properties) {
+          const key = String(field.id)
+          if (Object.prototype.hasOwnProperty.call(overrides, key) && !Object.prototype.hasOwnProperty.call(config.properties, key))
+            changed[key] = field.default
+        }
+        const resourcesChanged = description.boundResources.length !== config.resourceIds.length ||
+          config.resourceIds.some((id, index) => id !== description.boundResources[index])
+        await this.componentRequest({ action: 'configure', instanceId, lease: description.lease,
+          root: this.componentRoot(object), properties: changed,
+          ...(resourcesChanged ? { resourceIds: config.resourceIds } : {}) })
+        if (Object.keys(changed).length) {
+          current.overrides = { ...config.properties }
+          for (const field of description.properties)
+            if (String(field.id) in changed) field.value = changed[String(field.id)] as typeof field.value
+        }
+        if (resourcesChanged) description.boundResources = [...config.resourceIds]
+      })
+    }
     // 可选标记兼容旧运行时，未设置时保持原编辑报文。
     const payload = options?.runtimeOnly ? { ...object, runtimeOnly: true } : object
     const response = await this.send<typeof payload, unknown>('editor.v1.object.update', payload)
     this.assertSuccess(response)
+  }
+
+  async deleteComponent(instanceId: string): Promise<void> {
+    const current = this.components.get(instanceId)
+    return this.componentOperation(async () => {
+      if (!current || this.components.get(instanceId) !== current) throw new Error('COMPONENT_EXPIRED · 待删除组件已失效')
+      await this.componentRequest({ action: 'remove', instanceId, lease: current.description.lease })
+      this.components.delete(instanceId)
+    })
   }
 
   async deleteObject(instanceId: string): Promise<void> {
@@ -425,6 +612,9 @@ export class JsonRpcUnityCloudRuntime implements UnityCloudRuntime {
   private bindEvents(): void {
     if (this.unsubscribeEvents.length) return
     this.unsubscribeEvents.push(
+      this.transport.subscribe<PointRuntimeNotification>('editor.v1.component.event', event => {
+        if (this.acceptEvent(event)) this.acceptComponentNotification(event.payload)
+      }),
       this.transport.subscribe<WeatherState>('editor.v1.weather.state.changed', (event) => {
         if (this.acceptEvent(event)) this.weather.acceptEvent(event.payload)
       }),

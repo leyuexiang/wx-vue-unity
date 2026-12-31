@@ -254,16 +254,26 @@ export const systemDataList = [
 ]
 
 /**
- * 三维看板属于组件/部件，而非系统内置模型。
+ * 业务组件统一收纳打点、三维看板和三维热力场。
  *
  * 首版继续复用 Image 的旧创建入口，`componentKind` 让 Scene Platform 在映射阶段生成独立的
  * BillboardConfig；这样既不破坏历史 Sprite 的加载，也能避免系统资源面板继续暴露“图片”入口。
  */
-export const billboardComponentDataList = [
+export const customDataList = [
   {
-    name: '三维',
-    key: 'three-dimensional',
+    // 左侧资源面板中的业务组件分组标题。
+    name: '业务组件',
+    key: 'custom',
     children: [
+      {
+        id: generateUUID(),
+        name: '打点',
+        modelType: DRAG_MODEL_ENUM.Component,
+        // 卡片只标识类型，每次拖入都由场景对象分配新编号。
+        componentId: 'point',
+        // 使用 Figma 直接导出的透明 PNG，避免与资源面板卡片背景叠加。
+        icon: figmaComponentPreviewIcons.VMarking,
+      },
       {
         id: generateUUID(),
         name: '三维看板',
@@ -285,22 +295,6 @@ export const billboardComponentDataList = [
         // 复用基础立方体缩略图，表达体积盒载体且避免新增无意义的占位图片资源。
         icon: geometryIcons.box,
       } satisfies EffectDragItem,
-    ],
-  },
-]
-
-export const customDataList = [
-  {
-    name: '自定义',
-    key: 'custom',
-    children: [
-      {
-        id: generateUUID(),
-        name: '打点',
-        modelType: DRAG_MODEL_ENUM.Marking,
-        // 使用 Figma 直接导出的透明 PNG，避免与资源面板卡片背景叠加。
-        icon: figmaComponentPreviewIcons.VMarking,
-      },
     ],
   },
 ]

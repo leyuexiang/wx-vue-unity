@@ -90,7 +90,7 @@ export interface ObjectInteractionSwitchViewOptions {
 /** 运行时回传的三维业务交互；编辑态的模型拾取仍由 selectionChanged 单独处理。 */
 export interface SceneObjectInteractionEvent {
   objectId: string
-  eventType: 'click' | 'dblclick' | 'mouseenter' | 'mouseleave'
+  eventType: 'click' | 'dblclick' | 'mouseenter' | 'mouseleave' | 'alarmEntered' | 'alarmCleared' | 'error'
   /** 专项呈现器提供的点击内容，仅用于本次动作条件和取值。 */
   metadata?: Record<string, unknown>
 }
@@ -191,7 +191,8 @@ export interface SceneRuntime {
    */
   setEditingEnabled?: (enabled: boolean) => void | Promise<void>
 
-  loadScene: (scene: SceneDefinition) => Promise<void>
+  /** 仅同一编辑会话的结构重建允许复用已确认的点位，重新打开同编号场景也必须重新取数。 */
+  loadScene: (scene: SceneDefinition, options?: { preserveComponentRows?: boolean }) => Promise<void>
   /**
    * 只替换引擎表现中的驻留实例集合，不改变完整场景快照或保存数据。
    * 不支持分片表现的旧 Runtime 保持未实现，由调用方继续使用完整场景加载。
@@ -284,6 +285,14 @@ export interface SceneRuntime {
   clearScene: () => void | Promise<void>
 
   /** 运行态属性更新只应用到引擎，不能触发用户编辑事件。 */
+  /** 脚本输入声明和点位快照只在支持业务组件的播放器可用。 */
+  /** 当前会话的组件状态及事件；删除、重建和切场后旧租约失效。 */
+  getComponentState?: (id: string) => import('../core/pointRuntime').PointStateSnapshot | undefined
+  queryComponentState?: (id: string) => Promise<import('../core/pointRuntime').PointStateSnapshot | undefined>
+  subscribeComponentEvent?: (listener: (event: import('../core/pointRuntime').PointRuntimeNotification) => void) => () => void
+  getComponentDescription?: (id: string) => import('../core/pointData').LuaInputs | undefined
+  applyPointRows?: (id: string, delivery: import('../core/pointData').PointDelivery) => Promise<void>
+  listComponentModels?: () => Promise<Array<{ key: string; name: string }>>
   upsertObject: (object: SceneObject, options?: { runtimeOnly?: boolean }) => Promise<void>
   /** 删除对象。返回 Promise，确保引擎异步销毁完成后才开始下一项同步。 */
   /**

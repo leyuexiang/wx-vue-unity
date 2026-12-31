@@ -143,7 +143,8 @@ export const createEditorSceneObjectBehaviorRuntime = (
     if (!current) return null
     const runtimeObject = runtimeObjects.get(objectId)
     const hasVisibilityOverride = previewVisibilityOverrides.has(objectId)
-    if (!runtimeObject && !hasVisibilityOverride) return current
+    const pointState = current.component?.componentId === 'point' ? host?.getRuntime().getComponentState?.(objectId) : undefined
+    if (!runtimeObject && !hasVisibilityOverride && !pointState) return current
     const runtimeDataConfig = runtimeObject?.metadata?.dataConfig
     return {
       ...current,
@@ -152,6 +153,7 @@ export const createEditorSceneObjectBehaviorRuntime = (
       metadata: {
         ...(current.metadata ?? {}),
         ...(runtimeDataConfig ? { dataConfig: runtimeDataConfig } : {}),
+        ...(pointState ? { $pointState: { ...pointState.data, updatedAt: pointState.updatedAt } } : {}),
       },
     }
   }
@@ -207,6 +209,9 @@ export const createEditorSceneObjectBehaviorRuntime = (
       sourceObjectId: objectId,
       delaySignals: objectDelay ? [previewDelayController.signal, objectDelay.signal] : [previewDelayController.signal],
       sourceDataConfig: object.metadata?.dataConfig as ComponentDataConfig | null | undefined,
+      sourceRuntimeData: object.component?.componentId === 'point' ? {
+        $pointState: object.metadata?.$pointState, $pointEvent: object.metadata?.$pointEvent,
+      } : undefined,
       onSceneObjectVisibilityChanged: recordPreviewVisibility,
     })
     if (isActionPending(result)) {
@@ -251,10 +256,11 @@ export const createEditorSceneObjectBehaviorRuntime = (
           // 含等待的事件一次性匹配各条件块，避免计时期间的数据改变同次触发结果。
           const current = getCurrentRuntimeObject(objectId, source)
           if (!current) return
+          const context = metadata ? { ...current, metadata: { ...current.metadata, ...metadata } } : current
           const actions = blocks
-            .filter((block) => evaluateConditionBlock(block, { kind: 'sceneObject', sceneObject: current, store: conditionStore }))
+            .filter((block) => evaluateConditionBlock(block, { kind: 'sceneObject', sceneObject: context, store: conditionStore }))
             .flatMap((block) => block.actionList ?? [])
-          return executeSupportedActions(objectId, current, actions, targetSceneGeneration, targetObjectGeneration)
+          return executeSupportedActions(objectId, context, actions, targetSceneGeneration, targetObjectGeneration)
         }
         return runInteractionSequence(blocks, (block) => {
           const current = getCurrentRuntimeObject(objectId, source)
@@ -365,6 +371,16 @@ export const createEditorSceneObjectBehaviorRuntime = (
     return entry.promise
   }
 
+  let stopPointState: (() => void) | undefined
+  const subscribePointState = () => {
+    if (stopPointState) return
+    stopPointState = host?.getRuntime().subscribeComponentEvent?.(event => {
+      if (event.eventType !== 'state.changed' || !previewActive) return
+      const object = getCurrentRuntimeObject(event.instanceId)
+      if (object?.component?.componentId === 'point') void evaluateSceneObjectStatus(object)
+    })
+  }
+
   return {
     preparePreview: () => {
       if (disposed) return
@@ -373,15 +389,22 @@ export const createEditorSceneObjectBehaviorRuntime = (
       previewVisibilitySnapshot.clear()
       previewVisibilityOverrides.clear()
       previewEntering = true
+      subscribePointState()
     },
     startPreview: async () => {
       if (disposed || !store) return
       previewEntering = false
       previewActive = true
+      subscribePointState()
       const objects = store.getScene().objects
       // 不清除进入预览阶段已捕获的目标快照，避免首个提前到达的点击改变恢复基线。
       objects.forEach((object) => capturePreviewVisibility(object.id, object))
       for (const object of objects) {
+        // 查询补齐初始状态，后续订阅更新；不在预览进入队列中等待，避免与引擎模式切换互相等待。
+        if (object.component?.componentId === 'point')
+          void host?.getRuntime().queryComponentState?.(object.id).catch(error => {
+            if (isObjectActive(object.id)) appLogger.warn('PointRuntime', '读取组件状态失败', error)
+          })
         const statuses = getEditorSceneObjectStatusList({ store, objectId: object.id, legacyEventList: [] })
           .filter((status) => status.isOpen)
         if (!statuses.length) continue
@@ -413,6 +436,7 @@ export const createEditorSceneObjectBehaviorRuntime = (
       if (original !== undefined) previewVisibilitySnapshot.set(objectId, original)
     },
     exitPreview: () => {
+      stopPointState?.(); stopPointState = undefined
       previewActive = false
       previewEntering = false
       // 退出即开启新的状态代次；新预览不能排在旧确认后，也不能继承旧反馈链的执行集合。
@@ -449,6 +473,7 @@ export const createEditorSceneObjectBehaviorRuntime = (
       previewDelayController.abort()
       objectDelayControllers.clear()
       stopRuntimeInteraction?.()
+      stopPointState?.(); stopPointState = undefined
       stopStoreSubscription?.()
       runtimeObjects.clear()
       previousStatusMatches.clear()

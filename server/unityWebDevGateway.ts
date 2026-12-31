@@ -21,7 +21,8 @@ const adminApi = process.env.UNITY_WEB_DEV_API_MODE !== 'reference'
 // 构建工具会把公共资源和本网关一起放入发布目录，部署后无需保留开发机器的目录结构。
 const projectRoot = fileURLToPath(new URL('../', import.meta.url))
 // 配置页和启动接口共享持久化配置；不再由进程启动时的三个磁盘绝对路径锁死版本。
-const packages = createWebPackageStore(projectRoot)
+const projectName = process.env.UNITY_WEB_DEV_PROJECT_NAME || '9tyf'
+const packages = createWebPackageStore(projectRoot, process.env.UNITY_WEB_DEV_PROJECT_ID, projectName)
 const deployments = new Map<string, WebPackageDeployment>()
 // 远程测试入口经反向代理访问；对外地址与环回监听地址独立配置。
 const publicOrigin = process.env.UNITY_WEB_DEV_PUBLIC_ORIGIN
@@ -165,9 +166,9 @@ async function bootstrap(req: IncomingMessage, res: ServerResponse): Promise<voi
   const deployment = packages.activeDeployment()
   const { descriptor, descriptorSha256 } = deployment
   pruneSessions()
-  // 来源目录和构建文件共同参与快照编号；相同版本的并发场景复用同一快照。
+  // 热更清单变化时隔离脚本访问列表，相同版本的并发场景复用同一快照。
   const deploymentId = createHash('sha256').update(deployment.playerRoot).update(descriptorSha256)
-    .update(JSON.stringify(deployment.build)).digest('hex').slice(0, 24)
+    .update(deployment.hotfixHash).update(JSON.stringify(deployment.build)).digest('hex').slice(0, 24)
   deployments.set(deploymentId, deployment)
   const playerBaseUrl = `./unity-runtime/packages/${deploymentId}/player/`
   const build = Object.fromEntries(Object.entries(deployment.build).map(([key, file]) => [key, `${playerBaseUrl}${file}`]))
@@ -176,9 +177,9 @@ async function bootstrap(req: IncomingMessage, res: ServerResponse): Promise<voi
   sessions.set(session, { token, clientId, ...(typeof tenantId === 'string' ? { tenantId } : {}), expiresAt: Date.now() + 60 * 60 * 1000, deploymentId })
   reply(res, 200, {
     build: { ...build, threadsRequired: true },
-    art: { projectId: process.env.UNITY_WEB_DEV_PROJECT_ID || '1', descriptorBase64: descriptor.toString('base64'),
+    art: { projectId: deployment.projectId, descriptorBase64: descriptor.toString('base64'),
       descriptorSha256, releaseBaseUrl: `${publicRuntimeUrl}/art/${deploymentId}/`, allowedOrigins: [origin] },
-    business: { projectName: process.env.UNITY_WEB_DEV_PROJECT_NAME || '9tyf',
+    business: { projectName,
       apiBaseUrl: `${publicRuntimeUrl}/session/${session}`, userId, allowedApiOrigins: [origin] },
   })
 }
@@ -279,7 +280,12 @@ const handleRequest = (req: IncomingMessage, res: ServerResponse) => {
     return
   }
   if (req.method === 'GET' && pathname === '/bootstrap') {
-    void bootstrap(req, res).catch(() => reply(res, 503, { error: 'Unity Web deployment unavailable' }))
+    void bootstrap(req, res).catch(error => {
+      // 只返回资源包校验器生成的安全提示，未知异常不暴露磁盘路径和请求身份。
+      const message = error instanceof WebPackageError ? error.message : 'Unity Web 部署暂时不可用'
+      console.error('Unity Web 启动配置失败：' + message)
+      if (!res.headersSent) reply(res, 503, { code: 'UNITY_WEB_DEPLOYMENT_UNAVAILABLE', error: message })
+    })
     return
   }
   if (req.method === 'GET' && pathname.startsWith('/packages/')) {
@@ -288,7 +294,8 @@ const handleRequest = (req: IncomingMessage, res: ServerResponse) => {
     const deployment = match && deployments.get(match[1])
     if (!match || !deployment) { reply(res, 404, { error: '资源包会话不存在或已过期' }); return }
     const relative = match[2]
-    if (/^StreamingAssets\/(?:Config|Windows)(?:\/|$)/i.test(relative)) {
+    // 保留桌面配置与资源目录的访问限制，只交付当前部署清单允许的网页脚本。
+    if (/^StreamingAssets\/(?:Config|Windows)(?:\/|$)/i.test(relative) && !deployment.hotfixPaths.has(relative)) {
       reply(res, 404, { error: 'Not found' }); return
     }
     serveFile(deployment.playerRoot, relative, res); return

@@ -1,3 +1,4 @@
+import type { PointRuntimeNotification } from '@/scene-platform/core/pointRuntime'
 import { getRuntimeEnviroWeatherConfig } from '@/integrations/scene/editorSceneWeatherAdapter'
 import { getEditorGisBaseLayer, getEditorGisImageryCameraTarget } from '@/integrations/scene/editorSceneGisAdapter'
 import { findFirstPersonStart } from '@/integrations/scene/sceneFirstPersonAction'
@@ -77,6 +78,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
   /** 只用于把画布逻辑像素换成相机视口比例，不在 Runtime 保存临时拖放事件。 */
   private renderContainer: HTMLElement | null = null
   /** 三维事件订阅与场景同寿命；卸载时清空，避免旧编辑页继续执行动作。 */
+  private readonly componentEventListeners = new Set<(event: PointRuntimeNotification) => void>()
   private readonly objectInteractionListeners = new Set<(event: SceneObjectInteractionEvent) => void>()
   private modeOperation = Promise.resolve()
   private remoteMode: 'edit' | 'preview' = 'edit'
@@ -101,6 +103,12 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
 
   cancelVegetationPointPick(): void {
     this.cancelVegetationPick?.()
+  }
+
+  /** 按当前播放器美术版本取模型，避免把网页上传文件编号误传给 Lua。 */
+  async listComponentModels() {
+    const models = await this.listVegetationModels()
+    return (models ?? []).flatMap(model => model.resourceKey ? [{ key: model.resourceKey, name: model.name }] : [])
   }
 
   async listVegetationModels() {
@@ -170,6 +178,35 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
       document.addEventListener('keydown', onKey, true)
       container.append(overlay)
     })
+  }
+
+  async applyPointRows(id: string, delivery: import('@/scene-platform/core/pointData').PointDelivery) {
+    const connection = this.unity
+    const epoch = this.sceneEpoch
+    // 数据和创建、删除共享操作队列，避免初始数据先于组件到达。
+    const work = this.operations.then(async () => {
+      if (!connection || this.unity !== connection || epoch !== this.sceneEpoch || this.disposed ||
+          delivery.isCurrent?.() === false) return
+      await connection.applyPointRows(id, delivery)
+    })
+    this.operations = work.catch(() => undefined)
+    await work
+  }
+
+  /** 面板动态声明来自当前播放器，场景包不缓存这些运行时字段。 */
+  getComponentDescription(instanceId: string) { return this.unity?.getComponentDescription(instanceId) }
+
+  getComponentState(id: string) { return this.unity?.getComponentState(id) }
+  async queryComponentState(id: string) {
+    const connection = this.unity, epoch = this.sceneEpoch
+    await this.operations
+    if (!connection || connection !== this.unity || epoch !== this.sceneEpoch || this.disposed) return
+    const state = await connection.queryComponentState(id)
+    if (connection === this.unity && epoch === this.sceneEpoch && !this.disposed) return state
+  }
+  subscribeComponentEvent(listener: (event: PointRuntimeNotification) => void) {
+    this.componentEventListeners.add(listener)
+    return () => { this.componentEventListeners.delete(listener) }
   }
 
   get cameraAvailable(): boolean { return this.unity?.capabilities?.features['camera.control'] === true }
@@ -401,6 +438,8 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     // 资源面板根据真实协商结果开放模型入口；这里表示可加载已发布模型，不表示按网页地址直接导入文件。
     this.capabilities.assets.glb = unity.capabilities.objectTypes.includes('model') && unity.capabilities.features['scene.loadDraft'] !== false
     this.capabilities.editing.firstPerson = unity.capabilities.objectTypes.includes('camera') && unity.capabilities.features['firstPerson.control'] === true
+    this.capabilities.editing.component = unity.capabilities.features['component.control'] === true &&
+      unity.capabilities.features['component.root'] === true
     this.capabilities.editing.billboard = unity.capabilities.objectTypes.includes('billboard')
     this.capabilities.effects.threeMapTakeover = unity.capabilities.features['threeMap.control'] === true
     this.capabilities.effects.weather = unity.capabilities.features['weather.enviro3'] === true
@@ -413,6 +452,16 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     this.unsubscribe.push(unity.on('runtimeError', ({ message }) => this.options.onStatus(`Unity 渲染异常：${message}`)))
     this.unsubscribe.push(unity.on('selectionChanged', ({ instanceId }) => {
       this.options.getHost()?.getStore().setSelectedObjectId(instanceId)
+    }))
+    this.unsubscribe.push(unity.on('componentEvent', event => {
+      if (this.objectMap.get(event.instanceId)?.component?.componentId !== 'point') return
+      this.componentEventListeners.forEach(listener => listener(event))
+      // 编辑态仅供诊断展示，业务动作只能在预览态执行。
+      if (event.eventType !== 'state.changed' && !this.editingEnabled)
+        this.objectInteractionListeners.forEach(listener => listener({
+          objectId: event.instanceId, eventType: event.eventType as Exclude<typeof event.eventType, 'state.changed'>,
+          metadata: { $pointEvent: structuredClone(event.data) },
+        }))
     }))
     this.unsubscribe.push(unity.on('objectInteraction', ({ instanceId, eventType, metadata }) => {
       const object = this.objectMap.get(instanceId)
@@ -452,7 +501,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     this.options.onStatus('Unity 运行时已连接')
   }
 
-  override async loadScene(scene: SceneDefinition): Promise<void> {
+  override async loadScene(scene: SceneDefinition, options?: { preserveComponentRows?: boolean }): Promise<void> {
     this.cancelVegetationPick?.()
     if (!this.unity) throw new Error('Unity 运行时尚未连接')
     this.resetPublicationStreaming()
@@ -466,15 +515,15 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     const connection = this.unity
     const epoch = ++this.sceneEpoch
     this.options.onStatus('正在加载 Unity 场景')
-    await this.loadUnityDraft(scene, false)
+    // 复制和删除重建全部组件根。原件请求未变化，轮询器不会主动重发已接收的集合。
+    await this.loadUnityDraft(scene, false, !openingScene && options?.preserveComponentRows === true)
     if (this.disposed || this.unity !== connection || epoch !== this.sceneEpoch) return
     await super.loadScene(scene)
-    if (this.options.publicationStreaming) {
-      // 普通节点随首屏草稿提交，模型等真实资源增量挂载确认后再启动业务轮询。
-      for (const object of scene.objects) {
-        if (object.type !== 'model' && !this.isDeferredInUnity(object)) {
-          this.notifyObjectMounted(object.id)
-        }
+    // 编辑态的副本可能先选中再完成创建。新租约就绪后通知属性和状态面板重新读取声明。
+    for (const object of scene.objects) {
+      if ((object.type === 'component' || (this.options.publicationStreaming && object.type !== 'model')) &&
+          !this.isDeferredInUnity(object)) {
+        this.notifyObjectMounted(object.id)
       }
     }
     await this.unity.describeWeather?.()
@@ -515,6 +564,26 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
 
   override async upsertObject(object: SceneObject, options?: { runtimeOnly?: boolean }): Promise<void> {
     const previous = this.objectMap.get(object.id)
+    if (object.type === 'component' && (!previous || previous.type === 'component')) {
+      if (!this.unity || !this.scene) throw new Error('组件所在场景尚未就绪')
+      const connection = this.unity
+      const epoch = this.sceneEpoch
+      const operation = this.operations.then(async () => {
+        if (connection !== this.unity || this.disposed || epoch !== this.sceneEpoch) throw new Error('组件所在场景已切换')
+        const projected = this.projectCurrentObject(object)
+        const mounted = this.objectMap.has(object.id)
+        if (mounted) await connection.updateObject(projected, options)
+        else if (!options?.runtimeOnly) await connection.createObject(projected)
+        else return
+        if (connection === this.unity && epoch === this.sceneEpoch && !this.disposed) {
+          await super.upsertObject(object)
+          // 结构树可能已经选中该对象，收到实例声明后通知两个页签刷新。
+          if (!mounted) this.notifyObjectMounted(object.id)
+        }
+      })
+      this.operations = operation.catch(() => undefined)
+      return operation
+    }
     if (isThreeMapObject(object)) {
       if (options?.runtimeOnly && !isThreeMapObject(previous)) return
       if (isThreeMapObject(previous)) {
@@ -613,12 +682,27 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     if (!this.scene || this.type !== 'gis') return
     await this.operations
     const selection = this.selectedObjectId
-    await this.loadScene({ ...this.scene, layers, effects: [...this.effectMap.values()] })
+    // 图层更新也属于同一草稿的重建。
+    await this.loadScene({ ...this.scene, layers, effects: [...this.effectMap.values()] }, { preserveComponentRows: true })
     this.setSelectedObject(selection)
   }
 
   override removeObject(objectId: string): void | Promise<void> {
     const previous = this.objectMap.get(objectId)
+    if (previous?.type === 'component' && this.unity) {
+      const connection = this.unity
+      const epoch = this.sceneEpoch
+      const operation = this.operations.then(async () => {
+        if (connection !== this.unity || this.disposed || epoch !== this.sceneEpoch) throw new Error('组件所在场景已切换')
+        await connection.deleteComponent(objectId)
+        if (connection === this.unity && epoch === this.sceneEpoch && !this.disposed) {
+          super.removeObject(objectId)
+          this.notifyObjectUnmounted(objectId)
+        }
+      })
+      this.operations = operation.catch(() => undefined)
+      return operation
+    }
     super.removeObject(objectId)
     this.reportDeferredObjects()
     if (isThreeMapObject(previous) && this.scene && this.unity) {
@@ -863,7 +947,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
   }
 
   private isDeferredInUnity(object: SceneObject): boolean {
-    const staysResident = this.capabilities.editing.firstPerson && object.type === 'camera' && object.firstPerson
+    const staysResident = object.type === 'component' || this.capabilities.editing.firstPerson && object.type === 'camera' && object.firstPerson
     return (this.projectedInstanceIds !== null && !this.projectedInstanceIds.has(object.id) && !staysResident) ||
       this.deferredDescendants.has(object.id) || isUnityDeferredObject(object,
         this.capabilities.editing.firstPerson === true, this.capabilities.editing.billboard === true) ||
@@ -880,7 +964,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     return { platform: unity.platform, revisionNo: this.options.getRevisionNo?.(), preview: !!this.options.publicationResources }
   }
 
-  private async loadUnityDraft(scene: SceneDefinition, useCurrentEffects = true): Promise<void> {
+  private async loadUnityDraft(scene: SceneDefinition, useCurrentEffects = true, preserveComponentRows = useCurrentEffects): Promise<void> {
     if (!this.unity) throw new Error('Unity 运行时尚未连接')
     const unity = this.unity
     const epoch = this.sceneEpoch
@@ -942,6 +1026,8 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
         const snapshot = { ...draft, objects, resources, camera }
         if (this.options.publicationStreaming) {
           await unity.loadScene(snapshot, { publicationStreaming: true })
+        } else if (preserveComponentRows && snapshot.objects.some(item => item.objectType === 'component')) {
+          await unity.loadScene(snapshot, { preserveComponentRows: true })
         } else await unity.loadScene(snapshot)
         this.fixedModelIds.clear()
         for (const entry of resources) {
@@ -1163,6 +1249,7 @@ export class UnityEditorSceneRuntime extends BaseSceneRuntime {
     this.deferredDescendants.clear()
     this.projectedInstanceIds = null
     this.objectInteractionListeners.clear()
+    this.componentEventListeners.clear()
     this.cloudVideoStartup?.abort()
     this.cloudVideoStartup = null
     this.video?.remove()

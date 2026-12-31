@@ -210,7 +210,7 @@
                     <el-option
                       v-for="field in componentDataFieldOptions"
                       :key="field"
-                      :label="field"
+                      :label="pointFieldLabels.get(field) || field"
                       :value="field"
                     />
                   </ScenePropertySelect>
@@ -414,7 +414,7 @@
                     <el-option
                       v-for="field in componentDataFieldOptions"
                       :key="field"
-                      :label="field"
+                      :label="pointFieldLabels.get(field) || field"
                       :value="field"
                     />
                   </ScenePropertySelect>
@@ -504,6 +504,7 @@ import {
 } from '../config'
 import { generateBindPropertyText } from '../../RightDataPanel/utils'
 interface Props {
+  includePointEvent?: boolean
   targetKind?: 'auto' | 'widget' | 'sceneObject'
 }
 
@@ -516,6 +517,8 @@ const emit = defineEmits<{
     data: { conditionList: ConditionItem[]; conditionRuleType: CONDITION_RULE_TYPE_ENUM | null },
   ]
 }>()
+import { pointRuntimeSourceOptions } from '@/scene-platform/core/pointRuntime'
+const pointFieldLabels = new Map(pointRuntimeSourceOptions(true).map(item => [item.field, item.label]))
 import { useAddRulesDialog } from './useAddRulesDialog'
 
 const asConditionItem = (row: unknown) => row as ConditionItem
@@ -541,6 +544,7 @@ const {
   handleSetDatasetConfirm,
   handleConfirm,
 } = useAddRulesDialog(emit, {
+  includePointEvent: () => props.includePointEvent ?? false,
   targetKind: props.targetKind,
 })
 

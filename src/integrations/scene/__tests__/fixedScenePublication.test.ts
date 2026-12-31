@@ -103,6 +103,24 @@ it('关页取消尚未完成的基础包和实例请求', async () => {
   expect(transport.mock.calls.every(([, options]) => options.signal.aborted)).toBe(true)
 })
 
+it('依赖请求断网提示检查网络，保留同一票据重试且不误报过期', async () => {
+  initialReplies()
+  const rejected = vi.fn()
+  const release = await loadFixedScenePublication(publicationId, ticket, undefined, rejected)
+  try {
+    const read = () => release.fragmentApi!.getDependencies(publicationId, ['100'])
+    transport.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await expect(read()).rejects.toThrow('请检查网络连接后刷新页面')
+    expect(rejected).not.toHaveBeenCalled()
+    expect(Object.keys(release.resources.catalog)).toHaveLength(0)
+    transport.mockResolvedValueOnce({ code: 200, data: { publicationId, items: [emptyItem('100')], resourceMetas: [model] } })
+    await read()
+    expect(release.resources.catalog[model.resourceKey]?.resourceId).toBe('99')
+  } finally {
+    release.dispose?.()
+  }
+})
+
 it('旧票据与续期竞态只重试当前批，当前票据拒绝后通知释放会话', async () => {
   initialReplies()
   const invalidatePreview = vi.fn()

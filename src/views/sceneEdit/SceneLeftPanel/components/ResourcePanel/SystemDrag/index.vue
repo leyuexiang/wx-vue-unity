@@ -22,7 +22,7 @@
           >
             <div class="scene-edit-resource-grid">
               <div
-                :draggable="!isDragDisabled(base)"
+                :draggable="!picker?.picking.value && !isDragDisabled(base)"
                 :aria-disabled="isDragDisabled(base) || undefined"
                 @dragstart="onDragStart($event, base)"
                 v-for="base in item.children"
@@ -31,6 +31,7 @@
                 class="scene-edit-resource-card"
                 :class="{ 'scene-edit-resource-card--model': 'uploadSourceLabel' in base }"
                 :title="'uploadSourceLabel' in base ? `${base.name} · ${base.uploadSourceLabel}` : undefined"
+                v-bind="cardProps(isResolvedModel(base) ? base : undefined)"
               >
                 <!-- 只有目录模型带来源信息，内置几何体等资源仍使用普通缩略图。 -->
                 <span class="scene-edit-resource-card__thumbnail" :data-model-source="'uploadSource' in base ? base.uploadSource : undefined">
@@ -60,6 +61,7 @@
 <script setup lang="ts">
 import { Search } from '@element-plus/icons-vue'
 import ModelSourceLegend from '../ModelSourceLegend.vue'
+import { usePointModelCards } from '../pointModelPicker'
 import { setModelCardDragImage } from '../modelCardDragImage'
 import errorImage from '@/assets/images/error.png'
 import { systemDataList } from '@/config/leftDragDataList'
@@ -79,9 +81,15 @@ import {
 import { loadDim3dModelGroups, mergeModelResourceGroups, type ResolvedModelResource } from '../modelResource'
 
 const { $eventBus } = getCurrentInstance()?.proxy || {}
+const { picker, cardProps } = usePointModelCards()
 
 /** 系统面板接受实际可创建的编辑器联合，地图不再伪装为模型或几何体。 */
 type SystemDragItem = GeometryModel | FileModel | ResolvedModelResource | EffectDragItem | LightDragItem | FirstPersonDragItem
+/** 几何体声明了扩展索引，单查来源键无法收窄类型；模型卡还须具备文件字段。 */
+const isResolvedModel = (item: SystemDragItem): item is ResolvedModelResource =>
+  'uploadSourceLabel' in item && typeof item.uploadSourceLabel === 'string' &&
+  'filePath' in item && typeof item.filePath === 'string' && 'fileType' in item
+
 type SystemDragGroup = { name: string; key: string; children: SystemDragItem[] }
 
 const searchValue = ref('')
@@ -121,8 +129,11 @@ const loadSystemModels = async () => {
   try {
     const modelGroups = await loadDim3dModelGroups('SYSTEM')
     dim3dModelGroups.value = modelGroups
+    // 共享搜索前的目录，左侧过滤不应隐藏右侧已经绑定的资源。
+    picker?.setGroups('system', modelGroups)
     syncCollapseList()
   } catch {
+    picker?.setGroups('system', [])
     // 阶段三接口错误不覆盖已有内置资源，页面仍可继续编辑基础场景。
   }
 }

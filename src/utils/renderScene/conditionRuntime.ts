@@ -1,3 +1,4 @@
+import { readPointRuntimeField } from '@/scene-platform/core/pointRuntime'
 import { get, isEqual } from 'lodash-es'
 import type * as THREE from '@/types/legacyObjectPort'
 import { CONDITION_SIDE_FIELD_MAP, type ConditionSideFieldConfig } from '@/config/event'
@@ -327,6 +328,13 @@ const resolveComponentDataValue = (
     return null
   }
 
+  // 保留运行字段命名空间，缺失值不能回退到同名请求字段，避免伪造点位状态。
+  if (fieldPath.startsWith('$pointState.') || fieldPath.startsWith('$pointEvent.')) {
+    if (!isSceneObjectRuntimeContext(contextObject) || contextObject.sceneObject.component?.componentId !== 'point') return null
+    const source = fieldPath.slice(0, fieldPath.indexOf('.'))
+    const value = readPointRuntimeField(contextObject.sceneObject.metadata, source!, fieldPath.slice(source!.length + 1))
+    return value === undefined ? null : { objectType: OBJECT_TYPE_ENUM.ComponentDataValue, value }
+  }
   const dataConfig = getComponentDataConfig(contextObject)
   // 翻页组件的条件与传参必须读取同一条当前记录，普通组件仍读取原首行。
   const selection = isWidgetRuntimeContext(contextObject)

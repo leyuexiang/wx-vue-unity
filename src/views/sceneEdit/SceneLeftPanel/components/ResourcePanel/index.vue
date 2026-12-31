@@ -1,5 +1,9 @@
 <template>
-  <div class="scene-edit-resource-panel">
+  <div class="scene-edit-resource-panel" :class="{ 'is-picking-model': picking }">
+    <div v-if="picking" class="point-model-prompt" role="status">
+      <span>单击模型绑定到点位</span>
+      <button type="button" @click="picker?.cancel()">取消</button>
+    </div>
     <el-tabs v-model="activeTab" size="small" tab-position="left">
       <el-tab-pane v-for="item in list" :key="item.key" :label="item.name" :name="item.key">
         <template #label>
@@ -44,6 +48,7 @@ import MyResourceDrag from './MyResourceDrag/index.vue'
 import { computed, ref, watch } from 'vue'
 import type { Component } from 'vue'
 import { RESOURCE_TAB_ENUM } from '../../../enum'
+import { usePointModelPicker } from './pointModelPicker'
 
 type ResourceScope = 'system' | 'mine'
 
@@ -184,6 +189,12 @@ const list = computed(() => {
     })
 })
 const activeTab = ref<RESOURCE_TAB_ENUM>(defaultActiveTab[props.scope])
+const picker = usePointModelPicker()
+const picking = computed(() => picker?.picking.value ?? false)
+// 两个资源页签都切到各自的模型列表，用户可以在选取过程中切换资源归属。
+watch(picking, value => {
+  if (value) activeTab.value = defaultActiveTab[props.scope]
+})
 
 watch(
   list,
@@ -198,6 +209,27 @@ watch(
 
 <style scoped lang="scss">
 .scene-edit-resource-panel {
+  &.is-picking-model {
+    display: flex;
+    flex-direction: column;
+    :deep(.el-tabs) { flex: 1; min-height: 0; }
+    :deep(.scene-edit-resource-card[role='button']) {
+      cursor: pointer;
+      border-color: rgb(90 178 165 / 32%);
+      &:focus-visible, &:hover { border-color: #5ab2a5; background: rgb(90 178 165 / 14%); }
+    }
+    :deep(.scene-edit-resource-card[aria-disabled='true']) { opacity: 0.45; cursor: not-allowed; }
+  }
+  .point-model-prompt {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    background: rgb(90 178 165 / 12%);
+    color: var(--scene-edit-text);
+    font-size: 13px;
+    button { color: #70d5c6; cursor: pointer; }
+  }
   box-sizing: border-box;
   width: 100%;
   min-width: 0;

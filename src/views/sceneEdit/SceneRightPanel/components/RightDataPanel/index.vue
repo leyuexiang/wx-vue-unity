@@ -328,11 +328,9 @@
               <el-option label="替换当前角色" value="replace" />
             </ScenePropertySelect>
           </div>
-          <!--
-          共享列表内部负责表头、可变数量行、删除列和新增入口；数据页只提供字段选项与写回规则。
-          所有存在绑定的映射行都使用操作列；图表与三维对象可新增，二维普通组件和打点只支持删除。
-        -->
+          <!-- Lua 组件与三维看板共享四列映射表、空白行及增删逻辑，只有目标字段来源不同。 -->
           <ScenePropertyMappingList
+            :class="{ 'lua-field-mapping': usesLuaFields }"
             :items="mappingItems"
             :variant="mappingListVariant"
             :title="mappingSectionTitle"
@@ -344,28 +342,26 @@
             @remove="handleMappingItemRemove"
           >
             <template #label="{ item }">
-              <!--
-              所有人工目标字段统一使用“可选可填”下拉：常用属性可直接选择，自定义字段可输入后回车
-              或失焦提交；自动识别项继续只读展示。来源字段仍使用右侧独立下拉，避免把两种字段混淆。
-            -->
+              <!-- Lua 目标只接受脚本声明的字段，来源仍允许手填尚未返回的列名。 -->
               <ScenePropertySelect
                 v-if="item.targetSelectable"
-                :model-value="item.label"
-                allow-create
+                :model-value="item.targetPath ?? item.label"
+                :allow-create="!usesLuaFields"
                 default-first-option
                 filterable
-                placeholder="选择或输入字段"
+                :placeholder="usesLuaFields ? '选择字段' : '选择或输入字段'"
                 @change="
                   (value: string | number | boolean | undefined) =>
                     updateManualBindingTarget(item, String(value || ''))
                 "
-                @blur="(event: FocusEvent) => handleManualBindingTargetBlur(item, event)"
+                @blur="(event: FocusEvent) => !usesLuaFields && handleManualBindingTargetBlur(item, event)"
               >
                 <el-option
                   v-for="target in getManualBindingTargetOptions(item)"
                   :key="target.targetPath"
                   :label="target.label"
                   :value="target.targetPath"
+                  :title="usesLuaFields ? target.targetPath : undefined"
                 />
               </ScenePropertySelect>
               <span v-else>{{ item.label }}</span>
@@ -373,6 +369,9 @@
             <template #control="{ item }">
               <ScenePropertySelect
                 :model-value="item.sourceField"
+                :title="usesLuaFields ? item.sourceField : undefined"
+                :allow-create="usesLuaFields"
+                :default-first-option="usesLuaFields"
                 clearable
                 filterable
                 @change="
@@ -438,6 +437,12 @@
             @change="handleImportFile"
           />
         </section>
+        <!-- 专属快捷操作折叠在数据内容下方，不占据看板的映射表。 -->
+        <PointMapping v-if="pointObject" :key="pointObject.id" :object-id="pointObject.id"
+          :description="luaInputs" :bindings="editableConfig.bindings" :fields="availableFields"
+          :targets="objectManualBindingTargetOptions" :multiple="requestItems.length > 1"
+          :empty-static="editableConfig.request.type === 'static' && /^\s*\[\s*\]\s*$/.test(staticJsonText)"
+          @update="updatePointBindings" @example="staticJsonText = $event" />
       </template>
     </template>
 
@@ -481,6 +486,8 @@
 </template>
 
 <script setup lang="ts">
+import PointMapping from './PointMapping.vue'
+import type { ComponentDataBindingRule } from '@/types/data-config'
 import SetDatasetDialog from './SetDatasetDialog/index.vue'
 import RequestConfigPanel from './RequestConfigPanel/index.vue'
 import FilterEditorDialog from './FilterEditorDialog/index.vue'
@@ -521,6 +528,9 @@ const {
   recordPaginationDataConfig,
   updateRecordPaginationBinding,
   editableConfig,
+  pointObject,
+  luaInputs,
+  luaTargets,
   requestItems,
   activeRequestId,
   isRequestExpanded,
@@ -728,6 +738,15 @@ const updateThreeMapBinding = (targetField: ThreeMapTarget, sourceField: string 
 const requestTypeLabel = (type: string) =>
   requestTypeOptions.value.find((item) => item.value === type)?.label || '静态数据'
 
+const usesLuaFields = computed(() => Boolean(pointObject.value || luaTargets.value.length))
+
+// 快捷操作只变更当前请求的映射，保留其它请求和已配置的数据源。
+function updatePointBindings(bindings: ComponentDataBindingRule[]) {
+  if (!pointObject.value || !editableConfig.value) return
+  editableConfig.value.bindings = bindings
+  persistSoon()
+}
+
 /**
  * 将图表映射和普通属性映射归一成共享列表数据。
  *
@@ -785,11 +804,13 @@ const mappingItems = computed<ScenePropertyMappingListItem[]>(() => {
   }
 
   if (selectionKind.value === 'object') {
+    const labels = new Map(luaTargets.value.map(target => [target.targetPath, target.label]))
     return objectManualMappingItems.value.map((item) => ({
       key: item.key,
-      label: item.targetPath,
+      label: labels.get(item.targetPath) ?? item.targetPath,
+      targetPath: item.targetPath,
       sourceField: item.sourceField,
-      // 三维模型与三维组件的映射均由用户手动配置，因此每行可改目标、可改来源、可删除。
+      // 稳定行编号与用户选择的目标路径分开，编辑目标时保留该行的来源。
       targetEditable: true,
       targetSelectable: true,
       removable: true,

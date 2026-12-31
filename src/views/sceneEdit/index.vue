@@ -153,6 +153,7 @@ import { Splitpanes, Pane } from 'splitpanes'
 import 'splitpanes/dist/splitpanes.css'
 import SceneHeader from './SceneHeader/index.vue'
 import SceneLeftPanel from './SceneLeftPanel/index.vue'
+import { createPointModelPicker, POINT_MODEL_PICKER } from './SceneLeftPanel/components/ResourcePanel/pointModelPicker'
 import SceneRightPanel from './SceneRightPanel/index.vue'
 import SceneCanvas from './SceneCenter/SceneCanvas/index.vue'
 import SceneOperation from './SceneCenter/SceneOperation/index.vue'
@@ -173,7 +174,7 @@ import {
   unlockDim3dSceneOnUnload,
 } from '@/servers/manual/dim3d/api/scene'
 import { getDim3dCurrentVegetationPublication } from '@/servers/manual/dim3d/api/vegetation'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { appLogger } from '@/utils/logger'
 import { ENABLE_SCENE_LOCK } from '@/config/sceneLock'
 import { getWidgetOverlayHostPort } from '@/integrations/scene/widgetRuntime'
@@ -239,6 +240,8 @@ let requestedFirstPersonId: string | undefined
 const teleportTo = ref('#scene')
 const activeLeftPanel = ref(LEFT_SCENE_PANEL_ENUM.Resource)
 const activeInspectorPanel = ref(RIGHT_SCENE_PANEL_ENUM.Base)
+// 选模状态跟随编辑页销毁，不跨场景窗口共享回调。
+provide(POINT_MODEL_PICKER, createPointModelPicker(activeLeftPanel))
 // 多选只属于当前编辑页，画布复制与结构项操作从同一份选中状态读取编号。
 provide(STRUCTURE_SCENE_OBJECT_SELECTION_KEY, ref(new Set<string>()))
 provideVegetationStructure(() => {
@@ -580,10 +583,22 @@ const shouldReacquireSceneLock = () => {
   return navigation?.type === 'reload' || navigation?.type === 'back_forward'
 }
 
-/**
- * 刷新编辑器后重新申请场景锁，并把新令牌写回会话存储。
- * 首次从场景卡片进入时沿用卡片预先申请的令牌，避免同一次进入流程重复加锁。
- */
+// 后台页签的短提示容易被错过。明确告知退出原因，用户确认后才关闭本次未取得锁的编辑页。
+const showSceneLockFailure = async (message: string, type: 'warning' | 'error' = 'error') => {
+  if (!editorDisposed) {
+    await ElMessageBox.alert(message, '无法进入场景编辑器', {
+      type,
+      confirmButtonText: '关闭当前编辑页',
+      showClose: false,
+      closeOnClickModal: false,
+      closeOnPressEscape: false,
+      closeOnHashChange: false,
+    }).catch(() => undefined)
+  }
+  return false
+}
+
+/** 由编辑页申请锁，兼容旧入口移交的凭证。刷新时使用独立页签标识重新申请。 */
 const ensureSceneLockForEditor = async () => {
   const sceneId = getRouteQueryString(route.query.id)
   if (!sceneId) return false
@@ -655,13 +670,12 @@ const ensureSceneLockForEditor = async () => {
   try {
     const response = await lockDim3dScene(sceneId, clientKey)
     const lock = response.data
+    // 管理接口的占用响应只有冲突码，旧接口通过 locked 标识占用。两者都不能进入编辑器。
+    if (response.code === 409 || lock?.locked === true) {
+      return showSceneLockFailure('当前场景已被其他编辑页签锁定，请关闭原编辑页或稍后重试', 'warning')
+    }
     if (lock?.locked !== false || !lock.lockToken?.trim()) {
-      ElMessage.warning(
-        lock?.locked === true
-          ? '当前场景已被其他用户占用，暂不能进入编辑器'
-          : '场景锁状态异常，暂不能进入编辑器',
-      )
-      return false
+      return showSceneLockFailure('未取得有效的场景编辑锁，请返回场景列表重试', 'warning')
     }
     sceneBaseRevisionNo.value = Number.isInteger(lock.baseRevisionNo)
       ? lock.baseRevisionNo
@@ -670,8 +684,7 @@ const ensureSceneLockForEditor = async () => {
     if (!storeSceneLockToken(sceneId, clientKey, lock.lockToken.trim())) {
       // 刷新重加锁后若本地凭证无法写入，立即回滚服务端锁，避免页面跳回管理页后遗留占用。
       void unlockDim3dScene(sceneId, clientKey).catch(() => undefined)
-      ElMessage.error('当前浏览器无法保存场景锁状态，暂不能进入编辑器')
-      return false
+      return showSceneLockFailure('当前浏览器无法保存场景锁状态，暂不能进入编辑器')
     }
     setActiveSceneLock(sceneId, clientKey, lock.lockToken.trim())
     // 仅替换锁令牌，不改变场景编号、类型和名称，保持当前编辑器路由上下文完整。
@@ -683,9 +696,8 @@ const ensureSceneLockForEditor = async () => {
     sceneLockReleaseSent = false
     return true
   } catch (error) {
-    appLogger.warn('SceneEdit', '刷新后重新申请场景锁失败', sceneId, error)
-    ElMessage.error('场景重新加锁失败，请返回场景列表后重试')
-    return false
+    appLogger.warn('SceneEdit', '申请场景编辑锁失败', sceneId, error)
+    return showSceneLockFailure('申请场景编辑锁失败，请返回场景列表后重试')
   }
 }
 
@@ -746,7 +758,8 @@ const isPublish = computed(() => {
  */
 const preventEditorContextMenu = (event: MouseEvent) => event.preventDefault()
 
-// 监听预览场景
+// 等待提示期间可能已导航到其他页面，旧编辑器不能再关闭新页面。
+let editorDisposed = false
 onMounted(async () => {
   document.body.classList.add('scene-edit-route-open')
   document.addEventListener('contextmenu', preventEditorContextMenu, true)
@@ -757,6 +770,7 @@ onMounted(async () => {
   // 根编辑器同时覆盖 GIS 和本地三维运行时；重新加锁完成后才启动心跳，避免旧令牌进入续期链路。
   const lockReady = await ensureSceneLockForEditor()
   if (!lockReady) {
+    if (editorDisposed) return
     window.removeEventListener('beforeunload', releaseSceneLockBeforeUnload)
     window.removeEventListener('pagehide', releaseSceneLockBeforeUnload)
     // 新页签进入时若锁校验失败（尤其是确实被占用），关闭当前编辑页，避免把用户误导回管理页。
@@ -1267,6 +1281,7 @@ const releaseScene = async () => {
   }
 }
 onUnmounted(() => {
+  editorDisposed = true
   releaseLostLease?.()
   editorPreviewGeneration += 1
   void stopSceneLockHeartbeat()

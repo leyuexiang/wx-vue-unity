@@ -137,7 +137,7 @@ const assertSaveSucceeded = (
  * 将完整 SceneDefinition 一次转换为四包并调用唯一的 saveAll 接口。
  *
  * 本服务不包含 localStorage、分包补偿或四接口并发逻辑。四个 JSON 字符串属于同一个请求，
- * 由后端在同一行覆盖；请求失败时仅抛错并保留页面内存中的编辑状态。
+ * 由后端原子新增修订并更新当前修订号；请求失败时保留页面内存中的编辑状态。
  */
 export const prepareEditorSceneSave = (
   scene: SceneDefinition,

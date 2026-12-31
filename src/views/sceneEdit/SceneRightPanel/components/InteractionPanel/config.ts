@@ -31,6 +31,14 @@ export const eventTypeOptions = [
   },
 ]
 
+/** Point 使用 Lua 发布的点位事件，载荷只属于本次触发。 */
+export const pointEventTypeOptions = [
+  { label: '点击点位时', value: INTERACTIVE_EVENT_ENUM.Click },
+  { label: '告警进入时', value: INTERACTIVE_EVENT_ENUM.AlarmEntered },
+  { label: '告警清除时', value: INTERACTIVE_EVENT_ENUM.AlarmCleared },
+  { label: '组件错误时', value: INTERACTIVE_EVENT_ENUM.ComponentError },
+]
+
 export const rules = {
   eventName: [{ required: true, message: '请输入事件名称', trigger: 'blur' }],
   eventType: [{ required: true, message: '请选择事件类型', trigger: 'blur' }],

@@ -56,7 +56,7 @@
           >
             <ScenePropertySelect v-model="formData.eventType" placeholder="请选择事件类型">
               <el-option
-                v-for="item in eventTypeOptions"
+                v-for="item in availableEventTypes"
                 :key="item.value"
                 :label="item.label"
                 :value="item.value"
@@ -925,6 +925,7 @@
     <AddRulesDialog
       ref="addRuleDialogRef"
       :target-kind="props.targetKind"
+      :include-point-event="props.panelType !== SCENE_PANEL_ENUM.Status"
       @confirm="handleRulesConfirm"
     />
   </ScenePropertyDrawer>
@@ -936,6 +937,7 @@ import { PREDEFINE_COLORS } from '@/config/constant'
 import { ACTION_TYPE_ENUM, SCENE_PANEL_ENUM } from '@/enums/scenePanelEnum'
 import {
   eventTypeOptions,
+  pointEventTypeOptions,
   actionTypeOptions,
   actionFieldRules,
   transitionTimeMarks,
@@ -977,6 +979,8 @@ const actionMenuPopperOptions = {
 }
 
 interface Props {
+  /** Point 专用事件候选仍复用公共规则抽屉。 */
+  componentId?: string
   panelType?: SCENE_PANEL_ENUM.Status | SCENE_PANEL_ENUM.Interaction
   targetKind?: 'auto' | 'widget' | 'sceneObject'
   /** 三维事件与状态配置走当前编辑会话的命令历史。 */
@@ -992,6 +996,8 @@ const props = withDefaults(defineProps<Props>(), {
   panelType: SCENE_PANEL_ENUM.Interaction,
   targetKind: 'auto',
 })
+
+const availableEventTypes = computed(() => props.componentId === 'point' ? pointEventTypeOptions : eventTypeOptions)
 
 const {
   formRef,

@@ -115,7 +115,13 @@ export class WebUnityTransport implements UnityTransport {
         ...(tenantId ? { 'tenant-id': tenantId } : {}),
         ...(platform ? { 'X-Unity-Platform': platform } : {}) },
     })
-    if (!response.ok) throw new Error(`Unity Web 部署配置读取失败：${response.status}`)
+    if (!response.ok) {
+      // 网关的已知部署错误包含可操作原因；其他代理响应保留状态码，避免显示错误页正文。
+      const failure = await response.json().catch(() => null) as { code?: unknown; error?: unknown } | null
+      const detail = failure?.code === 'UNITY_WEB_DEPLOYMENT_UNAVAILABLE' && typeof failure.error === 'string'
+        ? failure.error.trim() : ''
+      throw new Error(`Unity Web 部署配置读取失败：${response.status}${detail ? `（${detail}）。请在系统配置中重新选择完整的 Unity Web 资源包` : ''}`)
+    }
     const bootstrap = await response.json() as Bootstrap
     if (this.closed) throw new Error('Unity Web 页面已关闭')
     if (!bootstrap?.build?.loaderUrl || !bootstrap.build.dataUrl || !bootstrap.build.frameworkUrl || !bootstrap.build.codeUrl ||
@@ -137,10 +143,11 @@ export class WebUnityTransport implements UnityTransport {
     }
     this.artDeployment = bootstrap.art
     let frameworkUrl = bootstrap.build.frameworkUrl
-    if (bootstrap.build.threadsRequired && new URL(frameworkUrl, document.baseURI).origin !== window.location.origin) {
-      // CORS allows script downloads but not a Worker whose entry URL has another origin.
-      // Keep the pthread framework on a page-owned URL; data and WASM retain their deployment URLs.
-      const framework = await fetch(frameworkUrl, { credentials: 'omit', cache: 'no-store' })
+    if (bootstrap.build.threadsRequired) {
+      // 网关不缓存脚本，线程池并发请求同一入口时，任一线程未就绪都会卡在 90%。
+      // 主线程与所有工作线程共用本页的一份脚本，跨源请求仍不携带凭据。
+      const sameOrigin = new URL(frameworkUrl).origin === window.location.origin
+      const framework = await fetch(frameworkUrl, { credentials: sameOrigin ? 'same-origin' : 'omit', cache: 'no-store' })
       if (!framework.ok) throw new Error(`Unity Web 线程框架读取失败：${framework.status}`)
       const source = await framework.text()
       if (this.closed) throw new Error('Unity Web 页面已关闭')
@@ -157,7 +164,7 @@ export class WebUnityTransport implements UnityTransport {
     const loadingPlayer = window.createUnityInstance(this.canvas, {
       dataUrl: bootstrap.build.dataUrl,
       frameworkUrl,
-      // 线程入口与框架保持同一个地址，跨源框架转为页面对象地址后也沿用该入口。
+      // 对象地址必须保留到播放器退出，运行中新增的工作线程也会使用该入口。
       ...(bootstrap.build.threadsRequired ? { mainScriptUrlOrBlob: frameworkUrl } : {}),
       codeUrl: bootstrap.build.codeUrl,
       streamingAssetsUrl: bootstrap.build.streamingAssetsUrl,
@@ -204,16 +211,29 @@ export class WebUnityTransport implements UnityTransport {
     api.submit({ schemaVersion: 1, sessionId, descriptorBase64: bootstrap.art.descriptorBase64,
       descriptorSha256: bootstrap.art.descriptorSha256, releaseBaseUrl: bootstrap.art.releaseBaseUrl,
       policy: 'RequireTarget' }, { projectId: bootstrap.art.projectId, allowedOrigins: bootstrap.art.allowedOrigins })
-    api.configureBusiness({ schemaVersion: 1, sessionId, projectId: bootstrap.art.projectId,
-      projectName: bootstrap.business.projectName, apiBaseUrl: bootstrap.business.apiBaseUrl,
-      userId: bootstrap.business.userId }, { allowedApiOrigins: bootstrap.business.allowedApiOrigins })
     await withTimeout(new Promise<void>((resolve, reject) => {
+      let businessSent = false
       const inspect = () => {
         const status = api.getStatus().status
         if (status === 'business-ready' && this.canvas.jtyfBusinessChannelTarget) { cleanup(); resolve() }
         else if (status.includes('failed') || status.includes('rejected') || status === 'session-closed') {
-          cleanup(); reject(new Error(`Unity Web 启动失败：${status}`))
-        } else if (showStartupStatus) this.onStatus?.(`Unity Web 启动：${status}`)
+          // 业务启动失败是终止状态，保留原始状态码供诊断，并提示用户重建页面。
+          const reason = status === 'business-failed-reload-required'
+            ? `请检查网络和业务脚本包后刷新页面。（${status}）`
+            : status
+          cleanup()
+          reject(new Error(`Unity Web 启动失败：${reason}`))
+        } else {
+          if (showStartupStatus) this.onStatus?.(`Unity Web 启动：${status}`)
+          // 资源目标被接受后再提交业务配置，避免后续拒绝覆盖首个错误。桥接可能同步回调，先标记再发送。
+          if (businessSent || status === 'waiting-context') return
+          businessSent = true
+          try {
+            api.configureBusiness({ schemaVersion: 1, sessionId, projectId: bootstrap.art.projectId,
+              projectName: bootstrap.business.projectName, apiBaseUrl: bootstrap.business.apiBaseUrl,
+              userId: bootstrap.business.userId }, { allowedApiOrigins: bootstrap.business.allowedApiOrigins })
+          } catch (error) { cleanup(); reject(error) }
+        }
       }
       const cleanup = () => {
         this.canvas.removeEventListener('jtyf-art-startup-status', inspect)

@@ -1,3 +1,4 @@
+import { pointRuntimeSourceOptions } from '@/scene-platform/core/pointRuntime'
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
@@ -40,6 +41,7 @@ interface ConditionBlockPayload {
 }
 
 interface UseAddRulesDialogOptions {
+  includePointEvent?: () => boolean
   targetKind?: 'auto' | 'widget' | 'sceneObject'
 }
 
@@ -154,7 +156,14 @@ export const useAddRulesDialog = (
 
   const showDialog = (conditionBlock?: ConditionBlockPayload) => {
     refreshModelValueOptions()
-    componentDataFieldOptions.value = buildDataConfigFieldOptions(getCurrentTargetDataConfig())
+    const objectId = resolveCurrentSceneObjectId()
+    const object = objectId ? getActiveSceneViewportHost()?.getStore().getObject(objectId) : null
+    // 运行字段与请求字段各自保留命名空间，状态规则不展示瞬时事件字段。
+    componentDataFieldOptions.value = [
+      ...buildDataConfigFieldOptions(getCurrentTargetDataConfig()),
+      ...(object?.component?.componentId === 'point' && !currentWidgetEntry.value
+        ? pointRuntimeSourceOptions(options.includePointEvent?.() ?? false).map(item => item.field) : []),
+    ]
 
     if (conditionBlock?.conditionList?.length) {
       tableData.value = conditionBlock.conditionList.map((item) => ({ ...item }))

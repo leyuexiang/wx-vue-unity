@@ -190,7 +190,8 @@ export function createRuntimeBridge(
   let scheduled = false
 
   let pendingScene = store.getScene()
-  let hasSceneLoad = false
+  // 合并同一批事件时，切场优先于结构重建，避免把旧点位带进同编号的新会话。
+  let pendingLoad: 'replace' | 'rebuild' | undefined
   /** 场景设置采用独立增量通道，滑杆输入不会触发全场景对象重建。 */
   let pendingSceneSettings: SceneSettings | null = null
   let pendingSceneLayers: SceneLayer[] | null = null
@@ -255,7 +256,7 @@ export function createRuntimeBridge(
 
   const collectEffectiveStateUpserts = () => {
     if (!stateWork.hasPending()) return
-    if (!hasSceneLoad) {
+    if (!pendingLoad) {
       const index = store.getNodeIndex()
       stateWork.flush(index, (id) => {
         const object = index.nodesById.get(id)
@@ -268,7 +269,8 @@ export function createRuntimeBridge(
     const currentVersion = lifecycleVersion
     while (true) {
       collectEffectiveStateUpserts()
-      const sceneToLoad = hasSceneLoad ? pendingScene : null
+      const sceneToLoad = pendingLoad ? pendingScene : null
+      const rebuild = pendingLoad === 'rebuild'
       const sceneSettings = sceneToLoad ? null : pendingSceneSettings
       const sceneLayers = sceneToLoad ? null : pendingSceneLayers
       const sceneStreaming = pendingSceneStreaming
@@ -300,7 +302,7 @@ export function createRuntimeBridge(
         hasPendingVegetation &&
         createVegetationPreviewRuntimeSignature(vegetation) !== appliedVegetationPreviewSignature
 
-      hasSceneLoad = false
+      pendingLoad = undefined
       pendingSceneSettings = null
       pendingSceneLayers = null
       pendingSceneStreaming = undefined
@@ -356,7 +358,9 @@ export function createRuntimeBridge(
          * 先解析运行时上下文（resolveSceneForRuntime），再投影图层锁定/可见性（projectSceneForRuntime），两者均为纯函数转换。
          */
         await applySafely(async () => {
-          await runtime.loadScene(projectSceneForRuntime(resolveSceneForRuntime(sceneToLoad)))
+          const projection = projectSceneForRuntime(resolveSceneForRuntime(sceneToLoad))
+          if (rebuild) await runtime.loadScene(projection, { preserveComponentRows: true })
+          else await runtime.loadScene(projection)
           appliedVegetationSignature = createVegetationRuntimeSignature(sceneToLoad.vegetation)
           appliedVegetationDisplayDistanceSignature = createVegetationDisplayDistanceSignature(
             sceneToLoad.vegetation,
@@ -556,7 +560,8 @@ export function createRuntimeBridge(
         pendingSceneLayers = null
         // 一次层级事务走一次完整快照，保持原选择并等待运行端确认。
         pendingScene = event.type === 'sceneLoaded' ? event.scene : store.getScene()
-        hasSceneLoad = true
+        if (event.type === 'sceneLoaded') pendingLoad = 'replace'
+        else pendingLoad ??= 'rebuild'
         pendingSceneSettings = null
         pendingSceneStreaming = undefined
         hasPendingSceneStreaming = false
@@ -577,7 +582,7 @@ export function createRuntimeBridge(
       }
       case 'sceneStreamingUpdated': {
         /** 初始场景加载尚未出队时，直接刷新待加载快照，避免首轮加载使用旧 streaming 配置。 */
-        if (hasSceneLoad) {
+        if (pendingLoad) {
           pendingScene = store.getScene()
           schedule()
           return
@@ -588,7 +593,7 @@ export function createRuntimeBridge(
           hasPendingSceneStreaming = true
         } else {
           pendingScene = store.getScene()
-          hasSceneLoad = true
+          pendingLoad = 'rebuild'
           pendingSceneSettings = null
           pendingCameraPaths = null
           upsertMap.clear()
@@ -727,7 +732,7 @@ export function createRuntimeBridge(
       stopped = false
       started = true
       pendingScene = store.getScene()
-      hasSceneLoad = true
+      pendingLoad = 'replace'
       pendingSceneSettings = null
       pendingSceneStreaming = undefined
       hasPendingSceneStreaming = false
@@ -759,7 +764,7 @@ export function createRuntimeBridge(
       if (stopped || !started) throw new Error('运行时桥接已停止')
       stateWork.clear()
       pendingScene = store.getScene()
-      hasSceneLoad = true
+      pendingLoad ??= 'rebuild'
       selectedObjectId = store.getSelectedObjectId()
       upsertMap.clear()
       removedSet.clear()

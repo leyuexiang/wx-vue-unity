@@ -39,6 +39,8 @@ export enum DRAG_MODEL_ENUM {
   Annotation = 'annotation',
   Image = 'image',
   CustomModel = 'customModel',
+  // 新业务组件与历史标注使用不同的拖拽类型。
+  Component = 'component',
   Marking = 'marking',
   Widget = 'widget',
   Line = 'line',

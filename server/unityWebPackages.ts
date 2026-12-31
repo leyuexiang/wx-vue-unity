@@ -14,6 +14,9 @@ export class WebPackageError extends Error {
 export interface WebPackageDeployment {
   playerRoot: string
   artRoot: string
+  projectId: string
+  hotfixPaths: ReadonlySet<string>
+  hotfixHash: string
   descriptor: Buffer
   descriptorSha256: string
   build: Record<string, string>
@@ -38,8 +41,49 @@ export function assertPackageFile(root: string, file: string): void {
   }
 }
 
+/** 解析和计算摘要共用同一份原始字节，保留文件头和换行。 */
+function readPackageJson(root: string, file: string, limit: number) {
+  assertPackageFile(root, file)
+  if (statSync(file).size > limit) throw new WebPackageError('启动描述或资源清单过大')
+  const bytes = readFileSync(file)
+  const json: unknown = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''))
+  if (!json || typeof json !== 'object' || Array.isArray(json)) throw new WebPackageError('启动描述或资源清单格式无效')
+  return { bytes, json: json as Record<string, unknown> }
+}
+
+/** 网页播放器沿用 Windows 目录。旧包可不带热更清单，此时整个目录仍禁止访问。 */
+function inspectHotfix(playerRoot: string, projectName: string) {
+  const hotfixPaths = new Set<string>()
+  if (!projectName || /[\\/:\x00-\x1f]/.test(projectName) || projectName === '.' || projectName === '..') {
+    throw new WebPackageError('网页业务项目名必须是单个目录名')
+  }
+  const prefix = `StreamingAssets/Windows/${projectName}/CodeHotfix/`
+  const file = path.join(playerRoot, prefix, 'manifest.json')
+  if (!existsSync(file)) return { hotfixPaths, hotfixHash: '' }
+  const { bytes, json } = readPackageJson(playerRoot, file, 64 * 1024)
+  if (json.schema !== 1 || json.project !== 'jtyf-dts-webgpu' || !Array.isArray(json.files) || typeof json.entry !== 'string') {
+    throw new WebPackageError('随包 Lua 清单格式或项目无效')
+  }
+  // 仅允许清单内的脚本，下载后由播放器按清单逐一校验摘要。
+  for (const item of json.files) {
+    const script = item?.path
+    if (typeof script !== 'string' || !/^lua\/(?:[\w-]+\/)*[\w-]+\.lua$/.test(script)) {
+      throw new WebPackageError('随包 Lua 脚本路径无效')
+    }
+    // 在分配会话前检查脚本是否可交付，避免播放器启动后才发现组件缺失。
+    const scriptFile = path.join(playerRoot, prefix, script)
+    const info = statSync(scriptFile, { throwIfNoEntry: false })
+    if (!info?.isFile() || info.size === 0) throw new WebPackageError(`随包 Lua 脚本缺失或为空：${script}`)
+    assertPackageFile(playerRoot, scriptFile)
+    hotfixPaths.add(prefix + script)
+  }
+  if (!hotfixPaths.has(prefix + json.entry)) throw new WebPackageError('随包 Lua 清单缺少入口脚本')
+  hotfixPaths.add(prefix + 'manifest.json')
+  return { hotfixPaths, hotfixHash: createHash('sha256').update(bytes).digest('hex') }
+}
+
 /** 仅扫描一次构建目录，描述文件很小；大体积数据和程序始终由网关流式发送。 */
-export function inspectWebPackage(assetRoot: string, relative: string): WebPackageDeployment {
+export function inspectWebPackage(assetRoot: string, relative: string, expectedProjectId?: string, projectName = '9tyf'): WebPackageDeployment {
   if (!relative) throw new WebPackageError('请先选择播放器文件夹')
   const playerRoot = path.resolve(assetRoot, relative)
   const root = path.dirname(playerRoot)
@@ -69,21 +113,23 @@ export function inspectWebPackage(assetRoot: string, relative: string): WebPacka
       build[field] = `Build/${encodeURIComponent(name)}`
     }
     const descriptorFile = path.join(root, 'ArtStartupRelease.json')
-    assertPackageFile(assetRoot, descriptorFile)
-    // 启动描述和清单必须是有效对象，避免选中空文件后到场景启动时才报错。
-    const readJson = (file: string): Buffer => {
-      assertPackageFile(assetRoot, file)
-      if (statSync(file).size > 8 * 1024 * 1024) throw new WebPackageError('启动描述或资源清单过大')
-      const bytes = readFileSync(file)
-      const json: unknown = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''))
-      if (!json || typeof json !== 'object' || Array.isArray(json)) throw new WebPackageError('启动描述或资源清单格式无效')
-      return bytes
-    }
-    const descriptor = readJson(descriptorFile)
+    const { bytes: descriptor, json: target } = readPackageJson(assetRoot, descriptorFile, 64 * 1024)
     const artBase = path.join(root, 'art')
     const artRoot = existsSync(path.join(artBase, 'ArtReleaseManifest.json')) ? artBase : path.join(artBase, '9tyf')
-    readJson(path.join(artRoot, 'ArtReleaseManifest.json'))
-    return { playerRoot, artRoot, descriptor, build,
+    const { json: release } = readPackageJson(assetRoot, path.join(artRoot, 'ArtReleaseManifest.json'), 8 * 1024 * 1024)
+    // 配置检查与启动共用同一份本地部署身份，显式指定的项目编号只用于约束，不能覆盖包内编号。
+    const { projectId } = target
+    if (typeof projectId !== 'string' || !projectId || projectId !== projectId.trim() || projectId.length > 256 ||
+        /[\x00-\x1f\x7f-\x9f]/.test(projectId) || projectId !== release.projectId) {
+      throw new WebPackageError('启动描述与美术清单的项目编号无效或不一致')
+    }
+    if (expectedProjectId && projectId !== expectedProjectId) throw new WebPackageError('资源包项目编号与网关指定的项目不一致')
+    if (target.schemaVersion !== 1 || target.platform !== 'WebGL' || typeof target.releaseHash !== 'string' ||
+        !/^sha256:[a-f0-9]{64}$/.test(target.releaseHash) || !target.appCompatibility || !target.unityVersion ||
+        ['schemaVersion', 'platform', 'releaseHash', 'appCompatibility', 'unityVersion'].some(key => target[key] !== release[key])) {
+      throw new WebPackageError('启动描述与美术清单的发布版本、平台或摘要无效或不一致')
+    }
+    return { playerRoot, artRoot, projectId, descriptor, build, ...inspectHotfix(playerRoot, projectName),
       descriptorSha256: `sha256:${createHash('sha256').update(descriptor).digest('hex')}` }
   } catch (error) {
     if (error instanceof WebPackageError) throw error
@@ -92,8 +138,9 @@ export function inspectWebPackage(assetRoot: string, relative: string): WebPacka
 }
 
 /** 网关内单一配置源；原子替换保证保存失败不改变生效版本，修订号阻止多页面相互覆盖。 */
-export function createWebPackageStore(projectRoot: string) {
+export function createWebPackageStore(projectRoot: string, expectedProjectId?: string, projectName?: string) {
   const assetRoot = existsSync(path.join(projectRoot, 'public')) ? path.join(projectRoot, 'public') : projectRoot
+  const inspect = (relative: string) => inspectWebPackage(assetRoot, relative, expectedProjectId, projectName)
   const configFile = path.join(projectRoot, 'config/webgpu-packages.json')
   /** 兼容旧版交付根目录配置，读取或保存时统一转换为播放器这一层。 */
   const normalizePlayerPath = (value: unknown): string => {
@@ -120,7 +167,7 @@ export function createWebPackageStore(projectRoot: string) {
     const draft = normalize(value)
     return Object.fromEntries((['stable', 'development'] as const).map(key => {
       if (!draft.packages[key]) return [key, { ready: false, message: '尚未选择播放器文件夹' }]
-      try { inspectWebPackage(assetRoot, draft.packages[key]); return [key, { ready: true, message: '资源包检查通过' }] }
+      try { inspect(draft.packages[key]); return [key, { ready: true, message: '资源包检查通过' }] }
       catch (error) { return [key, { ready: false, message: (error as Error).message }] }
     })) as Record<'stable' | 'development', { ready: boolean; message: string }>
   }
@@ -140,7 +187,7 @@ export function createWebPackageStore(projectRoot: string) {
         let selection = { ready: false, message: '请进入需要使用的 player 文件夹' }
         if (path.basename(directory).toLowerCase() === 'player') {
           try {
-            inspectWebPackage(assetRoot, relative)
+            inspect(relative)
             selection = { ready: true, message: '播放器及配套资源检查通过' }
           } catch (error) {
             selection = { ready: false, message: (error as Error).message }
@@ -154,7 +201,7 @@ export function createWebPackageStore(projectRoot: string) {
     },
     snapshot: () => ({ ...structuredClone(config), revision: revision(), checks: check(config) }),
     check,
-    activeDeployment: () => inspectWebPackage(assetRoot, config.packages[config.active]),
+    activeDeployment: () => inspect(config.packages[config.active]),
     save(value: unknown, expectedRevision: unknown) {
       if (expectedRevision !== revision()) throw new WebPackageError('配置已被其他页面修改，请重新加载后再保存', 409)
       const draft = normalize(value)

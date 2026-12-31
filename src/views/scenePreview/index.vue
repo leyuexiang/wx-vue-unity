@@ -94,7 +94,7 @@ import {
 } from '@/integrations/scene/scenePreviewAccess'
 import { authContext } from '@/auth/authContext'
 import { hasIotPermission } from '@/auth/iotNavigation'
-import { issuePublicationTicket, renewManagedPreviewTicket, type PublicationReadTicket } from '@/integrations/scene/fixedPublicationManagement'
+import { issuePublicationTicket, renewManagedPreviewTicket, resolvePublicationTicketFailure, type PublicationReadTicket } from '@/integrations/scene/fixedPublicationManagement'
 import { loadFixedScenePublication, type FixedPublication } from '@/integrations/scene/fixedScenePublication'
 import { UnityEditorSceneRuntime } from '@/unity-runtime/runtime/UnityEditorSceneRuntime'
 import { useFirstPersonPreview } from '@/integrations/scene/useFirstPersonPreview'
@@ -470,7 +470,8 @@ const openPreview = async (password?: string) => {
       previewAccessMessage.value = '登录后可加载此发布的 Unity 场景。'
       return
     }
-    previewAccessState.value = 'need-ticket'
+    // 自动签发和播放器启动期间保持加载态，只有确实需要手填票据才显示输入框。
+    previewAccessState.value = 'loading'
     let managedTicket: PublicationReadTicket | undefined
     if (!password) {
       // 有管理权限的当前账号现场签发短期凭证；无权签发时仍可手动输入获授凭证。
@@ -479,8 +480,12 @@ const openPreview = async (password?: string) => {
         if (previewClosed) return
         password = issued.token
         managedTicket = issued
-      } catch {
-        previewAccessMessage.value = '无法自动获取访问凭证，请输入管理员提供的短期只读凭证。'
+      } catch (error) {
+        if (previewClosed) return
+        // 许可证错误需要管理员处理，保留明确提示，避免通知消失后误导用户输入票据。
+        const failure = resolvePublicationTicketFailure(error)
+        previewAccessState.value = failure.state
+        previewAccessMessage.value = failure.message
         return
       }
     }

@@ -44,6 +44,10 @@ export enum INTERACTIVE_EVENT_ENUM {
   DoubleClick = 'dblclick',
   MouseEnter = 'mouseenter',
   MouseLeave = 'mouseleave',
+  /** Point 独立业务事件，不改变普通对象的鼠标事件候选。 */
+  AlarmEntered = 'alarmEntered',
+  AlarmCleared = 'alarmCleared',
+  ComponentError = 'error',
 }
 
 export enum VIEW_TYPE_ENUM {

@@ -349,6 +349,7 @@ export type SceneObjectType =
   | 'light'
   | 'camera'
   | 'annotation'
+  | 'component'
   | 'effect'
   | 'group'
 
@@ -524,6 +525,15 @@ export interface BillboardConfig {
   appearance: BillboardAppearance
 }
 
+/** 可保存的 Lua 组件配置。实例身份由 SceneObject.id 提供，租约和实时行只存在于运行时。 */
+export interface LuaSceneComponent {
+  componentId: string
+  schemaVersion: 1
+  coordinateMode: 'local' | 'geo'
+  resourceIds: string[]
+  properties: Record<string, string | number | boolean>
+}
+
 /**
  * 场景领域对象。
  *
@@ -533,6 +543,7 @@ export interface BillboardConfig {
  * - 对象在运行时内的引擎实例映射由 Runtime Adapter 自行维护。
  */
 export interface SceneObject {
+  component?: LuaSceneComponent
   /** 烘焙模板中的原始摆放身份。只随原模型保存与撤销恢复，复制模型不能复用。 */
   placementKey?: string
   /** 领域对象唯一标识，后续用于 Store、命令、Runtime 映射和保存恢复 */

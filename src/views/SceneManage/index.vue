@@ -1349,7 +1349,7 @@ const openSceneEditor = (mode: UnityRenderMode | null) => {
   /**
    * 锁申请必须由编辑器页自己完成。内嵌管理页先申请锁再 window.open 存在不可恢复竞态：
    * 页签创建或跨来源导航失败时，管理页无法可靠释放刚申请的锁，最终造成“无人编辑但场景被占用”。
-   * 这里先打开编辑页，再由编辑器初始化阶段申请锁；锁定时编辑器会自行关闭当前页签。
+   * 先打开编辑页，再由编辑器初始化阶段申请锁。占用时等用户确认提示后关闭该编辑页。
    */
   const { href } = router.resolve({
     path: '/sceneEdit',
@@ -1434,8 +1434,8 @@ const OperateActionMap = {
     } catch {
       return
     }
-    // 固定发布撤销只作用于当前记录；其他平台沿用原取消发布接口。
-    const [error] = await toData(DIM3D_ADMIN_API
+    // 两个接口返回的数据类型不同，此处只检查错误，实际发布状态由列表重新读取。
+    const [error] = await toData<{ data?: unknown }>(DIM3D_ADMIN_API
       ? revokeFixedPublication(record.publishedPublicationId || '').then(data => ({ data }))
       : cancelDim3dScene(String(sceneId)))
     if (error) {

@@ -51,7 +51,6 @@
 <script setup lang="ts">
 import { Search } from '@element-plus/icons-vue'
 import {
-  billboardComponentDataList,
   customDataList,
   WidgetDataList,
 } from '@/config/leftDragDataList'
@@ -67,8 +66,8 @@ const { $eventBus } = getCurrentInstance()?.proxy || {}
 
 const searchValue = ref('')
 
+// 业务组件统一使用配置中的分组，搜索与拖拽共用同一份资源列表。
 const componentWidgetDataList = [
-  ...billboardComponentDataList.map((item) => ({ ...item, key: `component-${item.key}` })),
   ...customDataList.map((item) => ({ ...item, key: `component-${item.key}` })),
   ...WidgetDataList.map((item) => ({ ...item, key: `widget-${item.key}` })),
 ]
@@ -86,7 +85,7 @@ const handleSearch = throttle(() => {
 
 // 拖拽开始
 /**
- * 组件页同时承载三维看板、打点和二维部件，不能再误标为 GeometryModel。
+ * 组件页同时承载三维看板、三维热力场、打点和二维部件，不能再误标为 GeometryModel。
  * 统一按编辑器可序列化拖拽模型发送，SceneCanvas 再依据 modelType 路由到三维或 DOM 创建链路。
  */
 const onDragStart = (item: EditorSceneObjectModel | EffectDragItem) => {

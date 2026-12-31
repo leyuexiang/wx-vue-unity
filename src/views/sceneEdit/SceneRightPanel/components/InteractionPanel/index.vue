@@ -3,6 +3,8 @@
     class="scene-edit-interaction-panel"
     :class="{ 'scene-edit-interaction-panel--status': isStatusPanel }"
   >
+    <PointRuntimeState v-if="isStatusPanel && currentComponentId === 'point' && currentSceneObjectId"
+      :key="currentSceneObjectId" :object-id="currentSceneObjectId" />
     <!--
       Figma 页面节点 1:5388 的状态面板从页签下方 12px 开始，标题行固定为 20px。
       状态操作仅保留 14px 加号，不使用旧圆形加号和卡片标题，避免视觉层改变既有规则数据。
@@ -83,6 +85,7 @@
     <AddEditEventDrawer
       ref="addEditEventDrawerRef"
       :panel-type="panelType"
+      :component-id="currentComponentId"
       :target-kind="targetKind"
       :command-bus="commandBus"
     />
@@ -108,6 +111,7 @@ import ScenePropertySearch from '@/components/ScenePropertySearch/index.vue'
 import ScenePropertyStateList from '@/components/ScenePropertyStateList/index.vue'
 import ScenePropertyStateRow from '@/components/ScenePropertyStateRow/index.vue'
 import AddEditEventDrawer from './AddEditEventDrawer/index.vue'
+import PointRuntimeState from './PointRuntimeState.vue'
 import {
   getWidgetInteractiveEventList,
   getWidgetStatusList,
@@ -208,6 +212,12 @@ const currentSceneObjectId = computed(() => {
     getActiveSceneViewportHost()?.getRuntime(),
     selectedId,
   )
+})
+
+/** 业务组件候选由当前领域对象确定，禁止用名称猜测类型。 */
+const currentComponentId = computed(() => {
+  void scenePlatformStoreRevision.value
+  return currentSceneObjectId.value ? scenePlatformStore.value?.getObject(currentSceneObjectId.value)?.component?.componentId : undefined
 })
 
 const currentWidgetEventTargetId = computed(() => {

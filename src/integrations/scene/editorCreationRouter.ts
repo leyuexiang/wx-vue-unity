@@ -31,7 +31,16 @@ export interface FirstPersonDragItem {
   firstPerson: Partial<FirstPersonConfig>
 }
 
+export interface ComponentDragItem {
+  [key: string]: unknown
+  modelType: DRAG_MODEL_ENUM.Component
+  componentId: string
+  name: string
+  icon?: string
+}
+
 export type EditorCreationModel =
+  | ComponentDragItem
   | GeometryModel
   | FileModel
   | MarkingModel
@@ -85,6 +94,7 @@ export const routeEditorCreation = async (
     case DRAG_MODEL_ENUM.Image:
     case DRAG_MODEL_ENUM.Model:
     case DRAG_MODEL_ENUM.CustomModel:
+    case DRAG_MODEL_ENUM.Component:
     case DRAG_MODEL_ENUM.Marking:
       /**
        * 正常画布流程会在此之前由 CommandBus 主路由截获。这里显式拒绝而不是静默回退，
